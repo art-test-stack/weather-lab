@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 import pandas as pd
+import pytest
 
 from weather_lab.common import read_json, write_json
 from weather_lab.forecast_config import ForecastConfig
@@ -57,3 +58,15 @@ def test_original_matrix_reconstructs_only_saved_configurations(monkeypatch):
     actual = dict(configurations({"saved_catalog": "original", "growing_indexes": {parent: extension}}))
     assert actual["plain"] == plain
     assert actual["rag"] == replace(rag, retrieval_index=extension)
+
+
+def test_original_matrix_pins_published_runs_and_refuses_missing_ones(monkeypatch):
+    cfg = ForecastConfig.make("Timestral-28M", targets=("t", "pmer"), step_hours=1)
+    monkeypatch.setattr(saved_catalog, "saved_configurations", lambda suite: {
+        "published": {"label": "published", "config": cfg.as_dict(),
+            "summary": {"run_json_sha256": "a" * 64, "configuration_id": "Timestral-28M/raw"}},
+        "failed-attempt": {"label": "failed", "config": cfg.as_dict(), "summary": {}}})
+    config = {"saved_catalog": "original", "saved_run_sha256": ["a" * 64]}
+    assert configurations(config) == [("Timestral-28M/raw", cfg)]
+    with pytest.raises(ValueError, match="not installed"):
+        configurations({**config, "saved_run_sha256": ["b" * 64]})

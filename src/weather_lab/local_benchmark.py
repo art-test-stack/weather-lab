@@ -26,11 +26,21 @@ def configurations(config):
         from weather_lab.prospective import configuration
 
         result = []
+        selected = set(config.get("saved_run_sha256", []))
+        matched = set()
         for record in saved_configurations(config["saved_catalog"]).values():
+            summary = record.get("summary", {})
+            digest = summary.get("run_json_sha256")
+            if selected and digest not in selected:
+                continue
             cfg = configuration(record["config"])
             if cfg.retrieval_method != "none":
                 cfg = replace(cfg, retrieval_index=config["growing_indexes"][cfg.retrieval_index])
-            result.append((record["label"].replace(" · ", "/"), cfg))
+            name = summary.get("configuration_id", record["label"].replace(" · ", "/"))
+            result.append((name, cfg))
+            matched.add(digest)
+        if selected and matched != selected:
+            raise ValueError("a pinned configuration from the reference matrix is not installed")
         if not result or len({name for name, _ in result}) != len(result):
             raise ValueError("saved Benchmark catalog is empty or has duplicate names")
         return result

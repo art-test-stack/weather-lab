@@ -1,0 +1,32 @@
+suite: hourly-post-benchmark-2026-v1
+manifest: benchmarks/manifests/hourly-post-benchmark-2026-v1.json
+archive_id: 46aa1f4a515a53fbdf3cbbdb5964cd1c6cbe5b599bc1ff3efad4108cfa8d4ffb
+label: Separate post-Benchmark historical replay; growing RAG; no training or held-out
+  claim
+variables:
+- t
+- pmer
+product: meteofrance_arome_france
+origins: Every UTC hour after the previous Benchmark cutoff through the last measured
+  record within the requested end
+context: Genuine late-2025 observations supply January context; missing values remain
+  missing
+verification: Hourly measurements at leads 1 through 48; unverified trailing targets
+  remain unavailable
+arome: Latest available single issued run covering the whole window; no stitching
+  or observation substitution
+observation_availability: Historical replay assumes observations and issued AROME
+  are available after 3 hours; original publication and revision timestamps are absent
+stations:
+- id: 07149
+  name: Paris-Orly
+  lat: 48.718
+  lon: 2.397
+- id: '07630'
+  name: Toulouse-Blagnac
+  lat: 43.621
+  lon: 1.378833
+origins_start: '2026-10-27T18:00:00Z'
+origins_end: '2026-12-06T13:00:00Z'
+retrieval_policy: growing-historical-replay-v1
+artifact_id: 91ce976b8b9ddd5c6adc2c9a11aae4c539a7b856e81437b92b9f4d2ce73c0d5a

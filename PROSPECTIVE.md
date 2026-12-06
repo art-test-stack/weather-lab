@@ -105,6 +105,29 @@ IDs through `growing_indexes`. Growing extensions are bound to the new source
 archive and loaded only for a suite explicitly declaring the historical retrieval
 policy. Forecast and ordinary index loading continue to reject these extensions.
 
+The frozen later-date suite is `configs/hourly_post_benchmark_2026_v1.yaml`.
+`configs/hourly_matrix_post_benchmark_2026_v1.yaml` pins the same 39 successful
+bf16 configurations as the published matrix by their original run hashes; nine
+earlier failed native-precision attempts are excluded and recorded in the local
+operation receipt. These are existing configurations, with only source data and
+growing-index data identities replaced. Data artifacts remain local until an
+explicit publication step; none are committed to Git.
+
+Run the original pipeline locally with:
+
+```bash
+OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 HF_HUB_OFFLINE=1 uv run weather-lab local-benchmark run \
+  --config configs/hourly_matrix_post_benchmark_2026_v1.yaml \
+  --out runs/post-benchmark-2026-mps-batch8-v1 --device mps
+```
+
+Reference-batch checks reproduced published Timestral points exactly. Repeated
+t0-gamma MPS/bf16 predictions showed small numerical variation on identical
+inputs (observed maxima about 0.023°C and 0.007 hPa between repeats). Checkpoints,
+input identities and model settings matched; saved predictions remain immutable
+and scoring uses those saved values. Do not promise bitwise model-output
+reproduction for this backend.
+
 The official [PNT catalog](https://www.data.gouv.fr/datasets/donnees-pnt-retention-14-jours)
 discovers actual issues; the collector does not invent an hourly issuance cycle.
 The SP1 0.025° packages contain **hourly leads**, grouped into lead ranges.
