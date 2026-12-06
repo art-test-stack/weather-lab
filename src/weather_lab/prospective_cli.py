@@ -99,7 +99,19 @@ def command(args):
         elif args.action == "realtime":
             collect_realtime(archive)
         elif args.action == "infer":
-            engine.infer(archive, start, end, replay=args.retrospective)
+            policy = archive.get("status", "growing-indexes")
+            if policy and not args.growing_rag:
+                raise ValueError("this archive pins growing RAG; resume with --growing-rag --retrospective")
+            if args.growing_rag:
+                if not args.retrospective or args.remote:
+                    raise ValueError("growing RAG requires local --retrospective replay")
+                if not policy and next((archive.root / "records/predictions").glob("*.json"), None):
+                    raise ValueError("start a separate archive for growing RAG; frozen fixed-index predictions cannot be replaced")
+                from weather_lab.growing_rag import predictor
+
+                engine.infer(archive, start, end, replay=True, predict=predictor(archive))
+            else:
+                engine.infer(archive, start, end, replay=args.retrospective)
         elif args.action == "score":
             engine.score(archive)
         elif args.action == "rag-snapshot":
@@ -141,6 +153,7 @@ def parser(sub):
     root.add_argument("--start", help="inclusive UTC origin/date")
     root.add_argument("--end", help="inclusive UTC origin/date; use 23:00Z for a complete final day")
     root.add_argument("--retrospective", action="store_true", help="explicit historical replay, never prospective")
+    root.add_argument("--growing-rag", action="store_true", help="local historical replay with causal growing memory; same saved retrieval settings")
     root.add_argument("--suite", default="hourly-2026-v3")
     root.add_argument("--source-artifact", default="0aac87538da2016cf7d4a8265088de1da1f6b0feb8c63dbeb74a49b45322399b")
     root.add_argument("--allow-large-downloads", action="store_true", help="explicit checkpoint/index setup exceeding 500 MiB")

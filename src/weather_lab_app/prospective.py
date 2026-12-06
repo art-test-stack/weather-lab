@@ -133,6 +133,8 @@ def read_view(archive, station="ALL", start="", end="", variable="t", selected=N
             "Every selected configuration and raw AROME use identical observed pairs. "
             "Complete-window diagnostics use each model's complete 48-hour cases and matched AROME reference. "
             "Overlapping forecast windows are dependent; a performance decrease alone is not evidence of leakage.")
+    if archive.get("status", "growing-indexes"):
+        note += "\n\nRAG archive grows using earlier fully verified examples; historical publication delays are assumptions. Models, retrieval settings and scoring are unchanged."
     if rows.empty:
         return empty(note + "\n\nNo verified common support. Inspect coverage and exclusions.", diagnostics)
     rows["origin"] = rows.valid_time - pd.to_timedelta(rows.lead_h, unit="h")

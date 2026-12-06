@@ -64,6 +64,33 @@ is involved. Raw issued AROME is stored as the deterministic reference.
 
 ## Evidence and timing
 
+### Growing RAG historical replay
+
+For the separate post-Benchmark window, `prospective infer --retrospective
+--growing-rag --archive-root <new-local-archive>` retains the saved models,
+feature definitions, parent scaling, k, seasonal filters and retrieval methods.
+It appends measured weather windows and genuine issued-AROME error windows to
+the pinned parent indexes. Both parent and extension are immutable; the exact
+extension ID and effective retrieval configuration enter prediction provenance.
+The extension is local and is not activated for Forecast or the original Benchmark.
+
+The unchanged retrieval implementations admit only windows whose complete
+continuation plus the recorded observation delay is strictly before the query's
+existing retrieval cutoff. A November query can therefore use eligible earlier
+November examples. Missing or unqualified measurements exclude candidates;
+weather memory still requires a complete context and continuation. Scaling is
+never refitted. Historical observation revisions and publication times are not
+established: validity plus the saved delay is an explicit replay assumption.
+This mode makes no prospective claim.
+
+Start a new archive before any inference; fixed-index predictions cannot be
+replaced or mixed into this mode. Subsequent retries must pass the same flag and
+reuse the pinned extension. The scorer and the plotting metrics are unchanged.
+Opening the app still reads saved artifacts only; its growing-index status is
+shown after an explicit Refresh.
+
+### Operational collection
+
 The official [PNT catalog](https://www.data.gouv.fr/datasets/donnees-pnt-retention-14-jours)
 discovers actual issues; the collector does not invent an hourly issuance cycle.
 The SP1 0.025° packages contain **hourly leads**, grouped into lead ranges.

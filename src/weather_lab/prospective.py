@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -140,7 +141,9 @@ def decisions(archive, start, end, replay=False):
             yield run, origin
 
 
-def predict_config(cfg, record, batch, model_id, *, replay=False):
+def predict_config(cfg, record, batch, model_id, *, replay=False, growing_index=None):
+    if growing_index is not None and (not replay or cfg.retrieval_method == "none"):
+        raise ValueError("growing RAG is only available for historical RAG replay")
     ck = models.CHECKPOINTS[cfg.model]
     if {k: getattr(ck, k) for k in ("repo", "revision", "sha256")} != record["checkpoint"]:
         raise ValueError("checkpoint differs from frozen Benchmark checkpoint; prediction refused")
@@ -153,8 +156,18 @@ def predict_config(cfg, record, batch, model_id, *, replay=False):
         available = record.get("retrieval_available_at")
         if not replay and (not available or pd.Timestamp(available) > pd.Timestamp(batch.cases.iloc[0].origin)):
             raise ValueError("frozen retrieval index was not recorded available at this decision")
-        index = load_index(Store().get("indexes", cfg.retrieval_index))
-        if index.meta.get("kind") != "arome_error" and pd.Timestamp(index.meta["end_exclusive"]) > pd.Timestamp("2026-01-01", tz="UTC"):
+        if growing_index is not None:
+            from weather_lab.growing_rag import GrowingIndex, POLICY
+
+            if (not replay or not isinstance(growing_index, GrowingIndex)
+                    or growing_index.meta.get("policy") != POLICY
+                    or growing_index.meta["parent_index"] != cfg.retrieval_index):
+                raise ValueError("growing RAG requires explicit historical replay and the saved parent index")
+            index = growing_index
+            cfg = replace(cfg, retrieval_index=index.ident)
+        else:
+            index = load_index(Store().get("indexes", cfg.retrieval_index))
+        if growing_index is None and index.meta.get("kind") != "arome_error" and pd.Timestamp(index.meta["end_exclusive"]) > pd.Timestamp("2026-01-01", tz="UTC"):
             raise ValueError("weather retrieval corpus must end before 2026")
     adapter = build_adapter(cfg, model_id, index=index, arome_fields=list(cfg.targets) if cfg.arome_mode else [])
     if (adapter.ADAPTER_VERSION != record["adapter_version"] or
@@ -171,8 +184,15 @@ def predict_config(cfg, record, batch, model_id, *, replay=False):
     result = adapter.predict(batch)
     result.validate(batch)
     baseline = adapter.error_inputs(batch)[1] if cfg.prediction_target == "arome_error" else None
-    return result.to_frame(batch, "prospective-v1", arome_baseline=baseline), {
-        "adapter": adapter.describe(), "feature_report": report}
+    info = {"adapter": adapter.describe(), "feature_report": report}
+    if growing_index is not None:
+        info["retrieval"] = result.info["retrieval"]
+        info["retrieval_archive"] = {"policy": index.meta["policy"], "parent_index": index.meta["parent_index"],
+            "index_id": index.ident, "effective_configuration": cfg.as_dict(),
+            "decision_cutoff": str(pd.Timestamp(batch.decision_origins[0], tz="UTC")),
+            "eligibility": "full continuation plus recorded delay strictly before retrieval origin",
+            "observation_availability": index.meta["growing_evidence"]["observation_availability"]}
+    return result.to_frame(batch, "prospective-v1", arome_baseline=baseline), info
 
 
 def infer(archive, start, end, *, replay=False, predict=predict_config, clock=now_utc):
