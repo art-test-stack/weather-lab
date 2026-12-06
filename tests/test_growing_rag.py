@@ -23,7 +23,7 @@ def shifted(batch, hours):
 
 
 @pytest.mark.parametrize("kind", ["weather", "arome_error"])
-def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, kind):
+def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, kind, monkeypatch):
     parent_path = parent_index(tmp_path, kind)
     # Match the earliest new weather window's UTC hour, preserving a valid parent case.
     if kind == "weather":
@@ -41,6 +41,10 @@ def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, k
     destination = Store(root=tmp_path / "growing")
     path = build(archive, parent_path, destination=destination)
     index = GrowingIndex(path, parent)
+    with pytest.raises(ValueError, match="explicit Benchmark replay"):
+        load_index(path)
+    monkeypatch.setattr(Store, "get", lambda self, category, ident: parent_path)
+    assert load_index(path, allow_growing=True).ident == index.ident
     assert len(index.windows) > len(parent.windows)
     assert index.meta["policy"] == POLICY
     assert index.meta["retrieval"] == parent.meta["retrieval"]

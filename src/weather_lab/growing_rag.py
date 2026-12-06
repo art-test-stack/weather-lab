@@ -141,6 +141,8 @@ class GrowingIndex:
         self.vectors = {m: np.concatenate([parent.vectors[m], additions[m]]) for m in METHODS}
         self.scale = parent.scale.copy()
         self.meta = {**parent.meta, "policy": POLICY, "parent_index": parent.ident, "growing_evidence": metadata}
+        if metadata.get("evaluation_archive_id"):
+            self.meta["archive_id"] = metadata["evaluation_archive_id"]
 
     def retrieve(self, batch, method="shape", k=5):
         implementation = ErrorIndex.retrieve if self.meta.get("kind") == "arome_error" else Index.retrieve

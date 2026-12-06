@@ -52,18 +52,22 @@ def prepare(cfg, store=None):
     obs = obs[obs.station.isin([s["id"] for s in cfg["stations"]]) & (obs.time >= ts("2025-10-01"))].copy()
     issued = issued_forecasts(pd.read_parquet(archive / "issued.parquet"))
     issued = issued[issued["product"].eq(cfg["product"]) & issued.station.isin(obs.station.unique())].copy()
+    first_origin = ts(cfg.get("origins_start", "2026-01-01"))
+    last_origin = ts(cfg.get("origins_end", "2026-12-31T23:00Z"))
+    if first_origin != first_origin.floor("h") or last_origin != last_origin.floor("h") or first_origin > last_origin:
+        raise ValueError("hourly origin bounds must be ordered exact UTC hours")
     cases, targets, predictions, references, availability = [], [], [], [], []
     for station, frame in obs.groupby("station", sort=True):
         series = frame.set_index("time")[variables]
         measured = frame[frame[variables].notna().any(axis=1) & frame.time.lt(ts("2027-01-01"))]
-        last = measured.time.max()
-        if pd.isna(last) or last < ts("2026-01-01"):
+        last = min(measured.time.max(), last_origin)
+        if pd.isna(last) or last < first_origin:
             continue
         # Pre-index actual issued values; selecting a run never combines different issues.
         runs = []
         for run, rows in issued[issued.station.eq(station)].groupby("run", sort=True):
             runs.append((run, rows.available_at.max(), rows.pivot(index="valid_time", columns="variable", values="value")))
-        for origin in pd.date_range(ts("2026-01-01"), last, freq="h"):
+        for origin in pd.date_range(first_origin, last, freq="h"):
             cid = f"{cfg['suite']}/{station}/{origin.strftime('%Y%m%dT%H')}"
             end = origin - pd.Timedelta(hours=3)
             endpoint = series.reindex([end]).to_numpy(dtype=np.float32, na_value=np.nan)[0]

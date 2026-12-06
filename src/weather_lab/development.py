@@ -191,7 +191,8 @@ def run(source: Path, cfg: ForecastConfig, predict=predict_cases, progress=None,
         from weather_lab.rag_index import load_index
         from weather_lab.rag_store import Store
 
-        index = load_index(Store().get("indexes", cfg.retrieval_index))
+        index = load_index(Store().get("indexes", cfg.retrieval_index),
+                           allow_growing=manifest["protocol"].get("retrieval_policy") == "growing-historical-replay-v1")
         if (index.meta["variables"] != list(cfg.targets) or index.meta["context_hours"] != cfg.context_days * 24
                 or index.meta["observation_delay_hours"] != 3):
             raise ValueError("The retrieval index variables, context or observation delay differ from the benchmark")
@@ -204,6 +205,8 @@ def run(source: Path, cfg: ForecastConfig, predict=predict_cases, progress=None,
         adapter = build_adapter(cfg, model_id, index=index, batch_size=8,
                                 arome_fields=list(cfg.targets) if cfg.arome_mode else [])
         code_files.extend(Path(__file__).with_name(n) for n in ("rag_adapters.py", "rag_index.py", "rag_arome_error.py"))
+        if index.meta.get("policy") == "growing-historical-replay-v1":
+            code_files.append(Path(__file__).with_name("growing_rag.py"))
     else:
         adapter = build_adapter(cfg, model_id, arome_fields=[v for v in ("t", "pmer") if v in cfg.targets])
     if original.get("hourly_benchmark"):

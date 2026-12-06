@@ -91,6 +91,20 @@ shown after an explicit Refresh.
 
 ### Operational collection
 
+For a direct continuation of the Space's January–October Benchmark, use the
+original `prepare-hourly-benchmark` → `local-benchmark run --device mps` →
+`local-benchmark compare` path. Its batches contain eight cases, origins are
+hourly, and scores come from `weather_lab.scoring`. The issuance-oriented
+`prospective infer` runner is a different execution path and must not be labelled
+as reproducing that Benchmark pipeline.
+
+A later-date suite declares `origins_start` and `origins_end` in a new config;
+the original suite is unchanged. A matrix can reference `saved_catalog` to reuse
+exactly the existing saved configurations, replacing only the data-version index
+IDs through `growing_indexes`. Growing extensions are bound to the new source
+archive and loaded only for a suite explicitly declaring the historical retrieval
+policy. Forecast and ordinary index loading continue to reject these extensions.
+
 The official [PNT catalog](https://www.data.gouv.fr/datasets/donnees-pnt-retention-14-jours)
 discovers actual issues; the collector does not invent an hourly issuance cycle.
 The SP1 0.025° packages contain **hourly leads**, grouped into lead ranges.

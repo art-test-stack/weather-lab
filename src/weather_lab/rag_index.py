@@ -14,8 +14,16 @@ VERSION = 1
 METHODS = ("level", "shape")
 
 
-def load_index(path):
-    if read_json(Path(path) / "index.json").get("kind") == "arome_error":
+def load_index(path, *, allow_growing=False):
+    meta = read_json(Path(path) / "index.json")
+    if meta.get("policy") == "growing-historical-replay-v1":
+        if not allow_growing:
+            raise ValueError("growing historical indexes require explicit Benchmark replay")
+        from weather_lab.growing_rag import GrowingIndex
+
+        parent = load_index(Store().get("indexes", meta["parent_index"]))
+        return GrowingIndex(path, parent)
+    if meta.get("kind") == "arome_error":
         from weather_lab.rag_arome_error import ErrorIndex
 
         return ErrorIndex(path)
