@@ -24,6 +24,7 @@ def saved_study(tmp_path, monkeypatch):
              for station in ("07149", "07630")]
     manifest = {"suite": "old", "cases": cases, "dataset": {"stations": [{"id": c["station"]} for c in cases]},
                 "protocol": {"forecast": {"step_hours": 1, "horizon_steps": 48, "context_days": 30}}}
+    write_json(source / "manifest.json", manifest)
     mapping = {c["case_id"]: c["case_id"].replace("old/", "new/") for c in cases}
     rows = pd.DataFrame([{**{k: c[k] for k in ("case_id", "station")}, "origin": origin,
         "valid_time": origin + pd.Timedelta(hours=lead), "lead_h": lead, "variable": variable,
@@ -54,6 +55,7 @@ def saved_study(tmp_path, monkeypatch):
     new_manifest = {**manifest, "suite": "new", "cases": [{**c, "case_id": mapping[c["case_id"]]} for c in cases]}
     write_json(parent / "manifest.json", new_manifest)
     targets = rows[["case_id", "variable", "lead_h", "valid_time", "observed"]].copy()
+    targets.to_parquet(source / "targets.parquet", index=False)
     targets["case_id"] = targets.case_id.map(mapping)
     targets.to_parquet(parent / "targets.parquet", index=False)
     specs = tmp_path / "benchmarks/specs"
@@ -63,6 +65,9 @@ def saved_study(tmp_path, monkeypatch):
     monkeypatch.setattr(studies.Store, "verify", lambda path: None)
     reference = results.Run("old", source, "fixture", {}, manifest)
     catalog = studies.joint_catalog(parent, reference)
+    separate = studies.JointRun(baseline, parent, reference, "separate/Timestral-28M/arome", "independent", {})
+    catalog[str(baseline)] = {"label": "Timestral-28M · separate stations · arome", "config": cfg.as_dict(),
+        "saved_run": separate, "summary": {"source_suite": "old", "run_json_sha256": sha256_file(baseline / "run.json")}}
     return catalog, next(iter(catalog.values()))["saved_run"]
 
 
@@ -75,12 +80,12 @@ def test_joint_saved_view_preserves_stations_pairs_and_independent_predictions(s
     assert applied is not None, message
     assert applied["support"]["observed_pairs"] == 96
     assert set(applied["cases"].station) == {"07149", "07630"}
-    assert set(applied["cases"].case_id.str.split("/").str[0]) == {"new"}
+    assert set(applied["cases"].case_id.str.split("/").str[0]) == {"old"}
     means = applied["rows"].groupby("model").abs_err.mean().to_dict()
     assert sorted(means.values()) == [.5, 1., 2.]
     assert not applied["inspection_error"]
     rendered = benchmark.render(applied)
-    assert len(rendered) == 21
+    assert len(rendered) == 23
     assert rendered[1].layout.xaxis.title.text == "hours ahead (H)"
     assert len(rendered[6].data) >= 3  # saved forecasts and measured verification
     assert before == {p: sha256_file(p) for p in before}
@@ -95,7 +100,7 @@ def test_new_study_panels_only_run_on_explicit_button(saved_study, monkeypatch):
     catalog, run = saved_study
     monkeypatch.setattr(benchmark, "read_saved", lambda *a: pytest.fail("construction/edits read predictions"))
     with gr.Blocks() as demo:
-        panel = benchmark.build("new", run, demo, catalog=catalog, autoload=False)
+        panel = benchmark.build("old", run, demo, catalog=catalog, autoload=False)
     deps = demo.get_config_file()["dependencies"]
     assert not any(event == "load" for dep in deps for _, event in dep["targets"])
     reader = next(dep for dep in deps if dep.get("trigger_after") is not None)
@@ -104,21 +109,31 @@ def test_new_study_panels_only_run_on_explicit_button(saved_study, monkeypatch):
     assert panel["run"].interactive and panel["applied"].value is None
 
 
-def test_study_selector_changes_visibility_without_reading_results(saved_study, monkeypatch):
+def test_one_panel_period_edits_only_change_pending_controls(saved_study, monkeypatch):
     catalog, run = saved_study
-    records = {key: {"label": key, "suite": run.suite, "run": run, "catalog": catalog}
-               for key in ("original", "later", "joint")}
+    original = {"original/" + p: r for p, r in catalog.items() if "separate" in r["label"]}
+    records = {key: {"label": key, "suite": run.suite, "run": run, "catalog": c}
+               for key, c in (("original", original), ("later", catalog))}
     monkeypatch.setattr(studies, "available", lambda *a: records)
+    read_saved = benchmark.read_saved
     monkeypatch.setattr(benchmark, "read_saved", lambda *a: pytest.fail("Switching studies read predictions"))
     with gr.Blocks() as demo:
-        selector, panels = studies.build(run.suite, run, demo)
-    assert [value for _, value in selector.choices] == ["original", "later", "joint"]
-    assert len({panel["applied"]._id for panel in panels.values()}) == 3
+        selector, panel = studies.build(run.suite, run, demo)
+    assert selector.label == "Period"
+    assert [value for _, value in selector.choices] == ["original", "later"]
+    assert sum(c.get("props", {}).get("label") == "Saved configurations to compare"
+               for c in demo.get_config_file()["components"]) == 1
+    d = panel["initial"]["original"].copy()
+    d["period"] = "later"
+    updates = panel["change_period"](*[d[k] for k in benchmark.KEYS], None, {"busy": False})
+    assert set(updates[0]["value"]) == set(catalog)
+    assert updates[4] == gr.skip()  # frozen table and plots keep the applied period
     dep = next(d for d in demo.get_config_file()["dependencies"] if d["targets"] == [(selector._id, "input")])
-    visible = demo.fns[dep["id"]].fn("joint")
-    assert [value["visible"] for value in visible] == [False, False, True]
-    result_ids = {component._id for panel in panels.values() for component in panel["render"]}
+    result_ids = {component._id for component in panel["render"][:-2]}
     assert not result_ids.intersection(dep["outputs"])
+    mixed = {**panel["initial"]["later"], "selected": [*catalog, *original]}
+    result, message = read_saved({"draft": mixed, "previous": None}, panel["catalog"])
+    assert result is None and "cohort" in message
 
 
 def test_missing_or_corrupt_later_artifacts_leave_original_available(saved_study, monkeypatch):

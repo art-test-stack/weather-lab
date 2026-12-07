@@ -17,7 +17,7 @@ from weather_lab_app import plots, results
 from weather_lab_app.labels import model_style
 from weather_lab_app.results import station_label
 
-KEYS = ("cohort", "model", "target", "conditioning", "features", "rag", "selected",
+KEYS = ("period", "cohort", "model", "target", "conditioning", "features", "rag", "selected",
         "variable", "station", "split", "lead_mode", "spread", "inspect_station", "origin",
         "calendar_clock", "calendar_lead", "calendar_spread")
 _LOCK = threading.Lock()
@@ -36,6 +36,8 @@ def matching(catalog, d):
     """Filter recorded configurations, never manufacture combinations from controls."""
     out = []
     for path, record in catalog.items():
+        if record.get("period", "original") != d.get("period", "original"):
+            continue
         c = record["config"]
         feature_keys = [f["name"] for f in c["features"]] + (["calendar"] if c["calendar"] else [])
         if d["cohort"] == "weather" and not weather_only(c):
@@ -57,7 +59,7 @@ def defaults(catalog, split):
               "Timestral-209M/residual-prediction", "t0-gamma/residual-prediction"]
     selected = [next(p for p, r in catalog.items() if r["summary"].get("configuration_id") == name)
                 for name in wanted if any(r["summary"].get("configuration_id") == name for r in catalog.values())]
-    return dict(cohort="arome", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
+    return dict(period="original", cohort="arome", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
                 selected=selected or list(catalog)[:4], variable="t", station="ALL", split=split,
                 lead_mode="at", spread=True, inspect_station="07149", origin="",
                 calendar_clock="valid_time", calendar_lead="all", calendar_spread=False)
@@ -82,7 +84,7 @@ def begin(*values):
 
 
 def data_key(d):
-    return tuple(d["selected"]), d["cohort"], d["variable"], d["station"], d["split"]
+    return d.get("period", "original"), tuple(d["selected"]), d["cohort"], d["variable"], d["station"], d["split"]
 
 
 def _source(run):
@@ -257,7 +259,7 @@ def support_text(applied):
 
 def render(applied, changed=True):
     if not changed or applied is None:
-        return tuple(gr.skip() for _ in range(21))
+        return tuple(gr.skip() for _ in range(23))
     d = applied["draft"]
     table = horizon(applied["rows"], cumulative=d["lead_mode"] == "through")
     fig = plots.metric_by_lead(table, "mae", d["variable"], list(applied["names"]),
@@ -269,7 +271,10 @@ def render(applied, changed=True):
     table["model"] = table.model.map(applied["names"])
     return (support_text(applied), fig, table.drop(columns=["ci95_low", "ci95_high", "n_blocks"]), exclusions,
             applied["provenance"], *render_inspection(applied), *render_calendar(applied), *render_leaderboard(applied),
-            *render_windows(applied))
+            *render_windows(applied),
+            applied.get("matrix_note", gr.skip()),
+            gr.update(value=overview_selection(applied["matrix"], d), visible=True) if applied.get("matrix")
+            else gr.update(value=pd.DataFrame(), visible=False))
 
 
 def render_windows(applied):
@@ -434,39 +439,55 @@ def overview_selection(matrix, d):
     return table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"}, na_rep="Unavailable")
 
 
-def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, namespace=""):
+def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, periods=None):
     catalog = results.saved_configurations(suite) if catalog is None else catalog
     gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. Change settings, then click **Run saved comparison**.")
     if not catalog:
         gr.Markdown("No saved hourly 48-hour configurations found locally or on the mounted bucket. "
                     "After explicitly publishing or installing results, restart the app to discover them. This panel never downloads results.")
         return None
-    d0 = defaults(catalog, run.splits[-1])
-    cases = run.cases()
-    d0["inspect_station"] = run.stations()[0]["id"]
-    origins = origin_choices(cases, d0["inspect_station"])
-    d0["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
-    availability = run.case_availability()
-    if {"arome_48h_available", "verified_targets"} <= set(availability):
-        available = set(availability.loc[availability.arome_48h_available & availability.verified_targets.ge(96), "case_id"])
-        supported = [value for _, value in origins if value in available]
-        if supported:
-            d0["origin"] = supported[-1]
+    periods = periods or {"original": {"label": "Saved period", "suite": suite, "run": run, "saved_matrix": saved_matrix}}
+    cases = {key: p["run"].cases() for key, p in periods.items() if "error" not in p}
+    matrices, notes, initial = {}, {}, {}
+    for key, record in periods.items():
+        subset = {path: r for path, r in catalog.items() if r.get("period", "original") == key}
+        if "error" in record:
+            notes[key] = f"Saved period unavailable: {record['error']}"
+            continue
+        current = record["run"]
+        d = defaults(subset, current.splits[-1])
+        d["period"] = key
+        d["inspect_station"] = current.stations()[0]["id"]
+        origins = origin_choices(cases[key], d["inspect_station"])
+        d["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
+        availability = current.case_availability()
+        if {"arome_48h_available", "verified_targets"} <= set(availability):
+            supported = set(availability.loc[availability.arome_48h_available & availability.verified_targets.ge(96), "case_id"])
+            d["origin"] = next((value for _, value in reversed(origins) if value in supported), d["origin"])
+        initial[key] = d
+        try:
+            matrices[key] = overview(record["suite"], subset, current, record.get("saved_matrix"))
+            notes[key] = matrices[key]["note"]
+        except Exception as exc:
+            matrices[key] = None
+            notes[key] = f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below."
+        if record.get("notice"):
+            notes[key] += "\n\n" + record["notice"]
+    d0 = initial["original"]
+    matrix = matrices.get("original")
+    origins = origin_choices(cases["original"], d0["inspect_station"])
     gr.Markdown("### All saved matrix configurations · temperature and pressure")
-    try:
-        matrix = overview(suite, catalog, run, saved_matrix)
-        gr.Markdown(matrix["note"])
-    except Exception as exc:
-        matrix = None
-        gr.Markdown(f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below.")
+    matrix_note = gr.Markdown(notes["original"])
     matrix_table = gr.Dataframe(overview_selection(matrix, d0) if matrix else pd.DataFrame(), interactive=False,
-        visible=matrix is not None, label="Click rows to choose configurations for the plots below", elem_id="matrix-selector" + namespace,
+        visible=matrix is not None, label="Click rows to choose configurations for the plots below", elem_id="matrix-selector",
         datatype=["bool", "str", "number", "number", "number", "number"], max_height=500, wrap=True, show_search="filter")
     status = gr.Markdown()
     applied, guard = gr.State(None), gr.State({"busy": autoload})
     request, pending, changed = gr.State(None), gr.State(None), gr.State(True)
     with gr.Row(equal_height=False):
-        with gr.Column(scale=1, min_width=290, elem_id="benchmark-config" + namespace):
+        with gr.Column(scale=1, min_width=290, elem_id="benchmark-config"):
+            period = gr.Dropdown([(p["label"], key) for key, p in periods.items()], value="original",
+                                 label="Period", visible=len(periods) > 1)
             cohort = gr.Radio([("AROME-supported", "arome"), ("Broader weather-only", "weather")], value=d0["cohort"], label="Coverage cohort")
             variable = gr.Radio([("Temperature · °C", "t"), ("Pressure · hPa", "pmer")], value="t", label="Prediction variable")
             with gr.Accordion("Filter saved configurations", open=False):
@@ -486,7 +507,7 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, n
             calendar_lead = gr.Dropdown([("All 48 leads", "all")] + [(f"Lead {h} h", str(h)) for h in range(1, 49)], value="all", label="Calendar lead selection")
             calendar_spread = gr.Checkbox(False, label="Daily ±1 SD bars")
             button = gr.Button("Run saved comparison", variant="primary", interactive=bool(d0["selected"]) and not autoload)
-        with gr.Column(scale=3, min_width=500, elem_id="benchmark-results" + namespace):
+        with gr.Column(scale=3, min_width=500, elem_id="benchmark-results"):
             message = gr.Markdown()
             gr.Markdown("### 2026 temperature leaderboard")
             leaderboard_note, leaderboard_plot = gr.Markdown(), gr.Plot(show_label=False)
@@ -521,30 +542,49 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, n
             inspection_note, inspection_plot = gr.Markdown(), gr.Plot(show_label=False)
             with gr.Accordion("Saved forecast values, signed errors and availability", open=False):
                 inspection_table = gr.Dataframe(interactive=False)
-    controls = [cohort, model, target, conditioning, features, rag, selected, variable, station, split, lead_mode, spread,
+    controls = [period, cohort, model, target, conditioning, features, rag, selected, variable, station, split, lead_mode, spread,
                 inspect_station, origin, calendar_clock, calendar_lead, calendar_spread]
     outputs = [scope, figure, table, exclusions, provenance, inspection_note, inspection_plot, inspection_table,
                calendar_note, daily_plot, monthly_table, hourly_plot, calendar_table,
                leaderboard_note, leaderboard_plot, leaderboard_table, window_note, window_plot, window_table,
-               signed_gain_plot, absolute_gain_plot]
+               signed_gain_plot, absolute_gain_plot, matrix_note, matrix_table]
 
     def edit(*values):
         *vals, current, busy = values
         d = draft(*vals)
         choices = matching(catalog, d)
         d["selected"] = [p for p in d["selected"] if p in {p for _, p in choices}]
-        origins = origin_choices(cases, d["inspect_station"])
+        origins = origin_choices(cases[d["period"]], d["inspect_station"]) if d["period"] in cases else []
         if d["origin"] not in {v for _, v in origins}:
             d["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
+        displayed = current["draft"]["period"] if current else "original"
+        table_update = overview_selection(matrices.get(displayed), d) if displayed == d["period"] else gr.skip()
         return (gr.update(choices=choices, value=d["selected"]), gr.update(choices=origins, value=d["origin"]),
-                *feedback(d, current, busy), overview_selection(matrix, d))
+                *feedback(d, current, busy), table_update)
+
+    def change_period(*values):
+        *vals, current, busy = values
+        d = draft(*vals)
+        start = initial.get(d["period"])
+        if start:
+            d.update(selected=start["selected"], origin=start["origin"], split=start["split"])
+        else:
+            d.update(selected=[], origin="")
+        updates = list(edit(*[d[k] for k in KEYS], current, busy))
+        if not start:
+            updates[2] = notes[d["period"]] + ". Displayed results are unchanged."
+        return (*updates, gr.update(choices=periods[d["period"]]["run"].splits, value=d["split"]) if start else gr.skip())
 
     def choose(evt: gr.SelectData, *values):
         *vals, current, busy = values
         d = draft(*vals)
+        matrix = matrices.get(d["period"])
+        displayed = current["draft"]["period"] if current else "original"
+        if displayed != d["period"]:
+            return gr.skip(), gr.skip(), "Period change pending — click Run saved comparison.", feedback(d, current, busy)[1], gr.skip()
         # Route by the row's stable label, including after client-side filtering or sorting.
         name = evt.row_value[1] if evt.row_value and len(evt.row_value) > 1 else None
-        path = matrix["routes"].get(name)
+        path = matrix["routes"].get(name) if matrix else None
         allowed = {p for _, p in matching(catalog, d)}
         if path is None or path not in allowed:
             reason = ("This reference or unavailable run cannot be selected here." if path is None else
@@ -554,7 +594,13 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, n
         return edit(*[d[k] for k in KEYS], current, busy)
 
     def worker(captured):
-        return read_saved(captured, catalog)
+        result, message = read_saved(captured, catalog)
+        if result is not None:
+            key = result["draft"]["period"]
+            result.update(matrix=matrices.get(key), matrix_note=notes[key])
+        elif periods[captured["draft"]["period"]].get("error"):
+            message = notes[captured["draft"]["period"]]
+        return result, message
 
     def finish(*values):
         *vals, current, busy = values
@@ -562,11 +608,12 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, n
             busy["busy"] = False
         return feedback(draft(*vals), current, busy)
 
-    for control in controls:
+    for control in controls[1:]:
         control.input(edit, controls + [applied, guard], [selected, origin, status, button, matrix_table], queue=False, show_progress="hidden")
-    if matrix:
-        matrix_table.select(choose, controls + [applied, guard], [selected, origin, status, button, matrix_table],
-                            queue=False, show_progress="hidden")
+    period.input(change_period, controls + [applied, guard], [selected, origin, status, button, matrix_table, split],
+                 queue=False, show_progress="hidden")
+    matrix_table.select(choose, controls + [applied, guard], [selected, origin, status, button, matrix_table],
+                        queue=False, show_progress="hidden")
     (button.click(begin, controls + [applied, guard], [request, button, message], trigger_mode="once", queue=False)
      .success(worker, request, [pending, message], concurrency_limit=1)
      .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
@@ -580,4 +627,5 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, n
     else:
         status.value = "Choose saved configurations and an origin, then click Run saved comparison."
     return {"draft": controls, "applied": applied, "run": button, "render": outputs, "submission": guard,
-            "captured_request": request, "catalog": catalog, "matrix": matrix_table, "matrix_data": matrix}
+            "captured_request": request, "catalog": catalog, "matrix": matrix_table, "matrix_data": matrix,
+            "period": period, "change_period": change_period, "worker": worker, "initial": initial}

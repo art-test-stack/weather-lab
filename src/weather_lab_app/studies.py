@@ -13,21 +13,20 @@ from weather_lab_app import results
 class JointRun(results.Run):
     def __init__(self, path, parent, source, model, original_model, mapping):
         rec = read_json(path / "run.json")
-        manifest = read_json(parent / "manifest.json")
-        manifest["protocol"]["forecast"] = source.manifest["protocol"]["forecast"]
+        manifest = source.manifest
         normalized = {**rec, "run_id": model, "label": model, "source_suite": manifest["suite"],
-            "source_sha256": {n: results._sha256(parent / n) for n in ("manifest.json", "targets.parquet")},
+            "source_sha256": {n: results._sha256(source.path / n) for n in ("manifest.json", "targets.parquet")},
             "systems": [{"id": "arome-raw"}, {"id": model}]}
         super().__init__(manifest["suite"], path, "saved joint-station study", normalized, manifest,
                          {"metrics_point": pd.DataFrame({"split": ["validation"]})})
         self.parent, self.reference, self.original_model, self.mapping = parent, source, original_model, mapping
 
     def targets(self):
-        return results._parquet(self.parent / "targets.parquet")
+        return self.reference.targets()
 
     def _mapped(self, frame):
         frame = frame.copy()
-        frame["case_id"] = frame.case_id.map(self.mapping).fillna(frame.case_id)
+        frame["case_id"] = frame.case_id.map(lambda value: self.mapping.get(value, value))
         return frame
 
     def point_predictions(self, model, variable):
@@ -44,10 +43,9 @@ class JointRun(results.Run):
     def issued_reference(self, case_id, variable):
         from weather_lab.saved_results import POINT_COLUMNS
 
-        original = next((old for old, new in self.mapping.items() if new == case_id), case_id)
         return self._mapped(results._parquet(self.reference.path / "arome_reference.parquet",
             (*POINT_COLUMNS, "arome_run", "arome_available_at"),
-            (("case_id", "==", original), ("variable", "==", variable))))
+            (("case_id", "==", case_id), ("variable", "==", variable))))
 
     def case_availability(self):
         return self._mapped(super().case_availability())
@@ -62,7 +60,8 @@ def verified_joint(run):
 def _verify_joint(path, parent, source, suite):
     verify_run(path)
     Store.verify(source)
-    spec = yaml.safe_load((ROOT / "benchmarks/specs" / f"{suite}.yaml").read_text())
+    joint_suite = read_json(parent / "manifest.json")["suite"]
+    spec = yaml.safe_load((ROOT / "benchmarks/specs" / f"{joint_suite}.yaml").read_text())
     for name in ("manifest", "targets"):
         suffix = "json" if name == "manifest" else "parquet"
         if sha256_file(parent / f"{name}.{suffix}") != spec[f"{name}_sha256"]:
@@ -72,7 +71,7 @@ def _verify_joint(path, parent, source, suite):
 def joint_catalog(parent, source):
     """Normalize metadata in memory; saved prediction files are never rewritten."""
     manifest = read_json(parent / "manifest.json")
-    mapping = {c["case_id"]: manifest["suite"] + c["case_id"][len(source.suite):]
+    mapping = {manifest["suite"] + c["case_id"][len(source.suite):]: c["case_id"]
                for c in source.manifest["cases"]}
     catalog = {}
     for path in sorted((parent / "runs").glob("*/run.json")):
@@ -80,16 +79,12 @@ def joint_catalog(parent, source):
         baseline = ROOT / joint["independent_run"]
         if sha256_file(baseline / "run.json") != joint["independent_run_sha256"]:
             raise ValueError("Joint study's independent baseline provenance differs")
-        old = read_json(baseline / "run.json")
-        for grouping, actual, original in (("joint", path.parent, f"joint/{joint['model']}/{joint['setup']}"),
-                                           ("separate", baseline, old["systems"][-1]["id"])):
-            model = f"{grouping}/{joint['model']}/{joint['setup']}"
-            run = JointRun(actual, parent, source, model, original, mapping)
-            # Unique selection keys keep this view separate from the baseline's original suite.
-            key = str(parent / "views" / grouping / path.parent.name)
-            catalog[key] = {"label": model.replace("/", " · "), "config": run.run["forecast_config"],
-                "saved_run": run, "summary": {"source_suite": manifest["suite"], "configuration_id": model,
-                    "run_json_sha256": sha256_file(actual / "run.json")}}
+        model = f"joint/{joint['model']}/{joint['setup']}"
+        run = JointRun(path.parent, parent, source, model, model, mapping)
+        key = str(path.parent)
+        catalog[key] = {"label": f"{joint['model']} · joint stations · {joint['setup']}", "config": run.run["forecast_config"],
+            "saved_run": run, "summary": {"source_suite": source.suite, "configuration_id": model,
+                "run_json_sha256": sha256_file(path)}}
     return catalog
 
 
@@ -103,15 +98,16 @@ def joint_matrix(parent, catalog):
     support_path = ROOT / config["reference_matrix"] / "comparisons/common_support.parquet"
     if sha256_file(support_path) != rec["reference_support_sha256"]:
         raise ValueError("Joint comparison support checksum differs")
-    support = reference._mapped(results._parquet(support_path))
+    support = results._parquet(support_path)
     paths = {r["summary"]["configuration_id"]: key for key, r in catalog.items()}
     configurations = {r["summary"]["configuration_id"]: r["summary"] for r in catalog.values()}
+    scores = pd.read_csv(parent / "comparisons/summary.csv", dtype={"station": str})
     return {"provenance": {"configurations": configurations}, "paths": paths, "support": support,
-            "scores": pd.read_csv(parent / "comparisons/summary.csv", dtype={"station": str})}
+            "scores": scores[scores.model.isin(configurations)]}
 
 
 def available(suite, run):
-    studies = {"original": {"label": "Original 2026 Benchmark", "suite": suite, "run": run}}
+    studies = {"original": {"label": "Jan–Oct 2026", "suite": suite, "run": run}}
     config = yaml.safe_load((ROOT / "configs/hourly_matrix_post_benchmark_2026_v1.yaml").read_text())
     source_path = Store().root / "suites" / config["source_artifact"]
     if (source_path / "run.json").is_file():
@@ -120,41 +116,39 @@ def available(suite, run):
         except (ValueError, KeyError, OSError) as exc:
             studies["later"] = {"label": "Later-date study · unavailable", "error": str(exc)}
             return studies
-        studies["later"] = {"label": "Later dates · 27 Oct–6 Dec · 39 configurations", "suite": source.suite, "run": source}
+        catalog = results.saved_configurations(source.suite)
+        studies["later"] = {"label": "27 Oct–6 Dec 2026", "suite": source.suite, "run": source, "catalog": catalog}
         parent = ROOT / "runs/joint-stations-post-benchmark-2026-v1"
         if (parent / "comparisons/provenance.json").is_file():
             try:
-                catalog = joint_catalog(parent, source)
-                if not catalog:
+                joint = joint_catalog(parent, source)
+                if not joint:
                     raise ValueError("No saved joint forecasts are installed")
-                studies["joint"] = {"label": "Joint versus separate stations · same later dates", "suite": read_json(parent / "manifest.json")["suite"],
-                    "run": next(iter(catalog.values()))["saved_run"], "catalog": catalog,
-                    "saved_matrix": joint_matrix(parent, catalog)}
+                matrix = results.saved_matrix(source.suite, catalog)
+                extra = joint_matrix(parent, joint)
+                if matrix is None:
+                    raise ValueError("Later-date frozen comparison is not installed")
+                combined = {**matrix, "provenance": {**matrix["provenance"], "configurations": {
+                    **matrix["provenance"]["configurations"], **extra["provenance"]["configurations"]}},
+                    "paths": {**matrix["paths"], **extra["paths"]},
+                    "scores": pd.concat([matrix["scores"], extra["scores"]], ignore_index=True)}
+                studies["later"].update(catalog={**catalog, **joint}, saved_matrix=combined)
             except (ValueError, KeyError, OSError) as exc:
-                studies["joint"] = {"label": "Joint-station study · unavailable", "error": str(exc)}
+                studies["later"]["notice"] = f"Joint forecasts unavailable: {exc}"
     return studies
 
 
 def build(suite, run, demo):
-    import gradio as gr
     from weather_lab_app import benchmark
 
     saved = available(suite, run)
-    selector = gr.Dropdown([(s["label"], key) for key, s in saved.items()], value="original", label="Saved study")
-    groups, panels = [], {}
-    for key, record in saved.items():
-        with gr.Group(visible=key == "original") as group:
-            gr.Markdown(f"### {record['label']}\nSeparate saved study; results are never pooled across periods.")
-            if "error" in record:
-                gr.Markdown(f"Saved study unavailable: {record['error']}")
-                panels[key] = None
-            else:
-                panels[key] = benchmark.build(record["suite"], record["run"], demo,
-                    catalog=record.get("catalog"), saved_matrix=record.get("saved_matrix"),
-                    autoload=key == "original", namespace="-" + key)
-            groups.append(group)
-    selector.input(lambda key: [gr.update(visible=key == value) for value in saved],
-                   selector, groups, queue=False, show_progress="hidden")
-    if len(saved) == 1:
-        gr.Markdown("Later-date and joint studies are not installed here. This viewer only reads local saved artifacts.")
-    return selector, panels
+    catalog = {}
+    for key, period in saved.items():
+        if "error" in period:
+            continue
+        found = period.get("catalog")
+        if found is None:
+            found = results.saved_configurations(period["suite"])
+        catalog.update({path: {**record, "period": key} for path, record in found.items()})
+    panel = benchmark.build(suite, run, demo, catalog=catalog, periods=saved)
+    return panel["period"] if panel else None, panel
