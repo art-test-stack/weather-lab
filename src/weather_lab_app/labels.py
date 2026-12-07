@@ -339,6 +339,11 @@ for _new, _old in [("rag-weather-2026-hourly-v2", "rag-weather-2026-v1"),
 
 EXPERIMENTS["hourly-2026-v3"] = {**EXPERIMENTS["hourly-2026-v2"],
                                 "caveat": "All available three-hourly AROME issues; incomplete windows remain unavailable."}
+EXPERIMENTS["hourly-2026-extended-view-v1"] = {
+    **EXPERIMENTS["hourly-2026-v3"],
+    "name": "2026 Benchmark · January–December saved forecasts",
+    "scope": "Original hourly Benchmark and October–December continuation through the last saved case.",
+}
 for _new, _old in [("rag-weather-2026-hourly-v3", "rag-weather-2026-hourly-v2"),
                    ("rag-arome-error-2026-hourly-v3", "rag-arome-error-2026-hourly-v2")]:
     EXPERIMENTS[_new] = {**EXPERIMENTS[_old], "name": EXPERIMENTS[_old]["name"] + " · expanded issues"}

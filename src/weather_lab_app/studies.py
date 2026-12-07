@@ -92,7 +92,6 @@ def joint_matrix(parent, catalog):
     rec = read_json(parent / "comparisons/provenance.json")
     if sha256_file(parent / "comparisons/summary.csv") != rec["summary_sha256"]:
         raise ValueError("Joint summary checksum differs")
-    reference = next(iter(catalog.values()))["saved_run"]
     # The support is pinned to the completed original matrix, not recomputed in the UI.
     config = read_json(parent / "plan.json")["config"]
     support_path = ROOT / config["reference_matrix"] / "comparisons/common_support.parquet"
@@ -139,16 +138,21 @@ def available(suite, run):
 
 
 def build(suite, run, demo):
-    from weather_lab_app import benchmark
+    import gradio as gr
+    from weather_lab_app import benchmark, extended
 
     saved = available(suite, run)
-    catalog = {}
-    for key, period in saved.items():
-        if "error" in period:
-            continue
-        found = period.get("catalog")
-        if found is None:
-            found = results.saved_configurations(period["suite"])
-        catalog.update({path: {**record, "period": key} for path, record in found.items()})
-    panel = benchmark.build(suite, run, demo, catalog=catalog, periods=saved)
-    return panel["period"] if panel else None, panel
+    usable = {key: p for key, p in saved.items() if "error" not in p}
+    for period in saved.values():
+        if period.get("error"):
+            gr.Markdown(f"Recent results unavailable: {period['error']}. Previous results remain available.")
+    if len(usable) < 2:
+        return benchmark.build(suite, run, demo)
+    try:
+        source, catalog, matrix = extended.make(usable)
+    except (ValueError, KeyError, OSError) as exc:
+        gr.Markdown(f"Recent results unavailable: {exc}. Showing the original Benchmark.")
+        return benchmark.build(suite, run, demo)
+    gr.Markdown("Original January–October forecasts **plus** the saved October–December continuation. "
+                "Joint-station configurations have October–December coverage only.")
+    return benchmark.build(source.suite, source, demo, catalog=catalog, saved_matrix=matrix)

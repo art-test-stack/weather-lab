@@ -1,5 +1,6 @@
 from dataclasses import replace
 from types import SimpleNamespace
+import json
 
 import gradio as gr
 import pandas as pd
@@ -8,7 +9,9 @@ import yaml
 
 from weather_lab.common import sha256_file, write_json
 from weather_lab.forecast_config import ForecastConfig
+from weather_lab.saved_results import matched
 from weather_lab_app import benchmark, results, studies
+from weather_lab_app import extended
 
 
 @pytest.fixture
@@ -22,7 +25,7 @@ def saved_study(tmp_path, monkeypatch):
     cases = [{"case_id": f"old/{station}/origin", "station": station, "origin": origin.isoformat(),
               "eligible": True, "reason": "", "split": "validation", "season": "autumn"}
              for station in ("07149", "07630")]
-    manifest = {"suite": "old", "cases": cases, "dataset": {"stations": [{"id": c["station"]} for c in cases]},
+    manifest = {"suite": "old", "cases": cases, "leads_h": list(range(1, 49)), "dataset": {"stations": [{"id": c["station"]} for c in cases]},
                 "protocol": {"forecast": {"step_hours": 1, "horizon_steps": 48, "context_days": 30}}}
     write_json(source / "manifest.json", manifest)
     mapping = {c["case_id"]: c["case_id"].replace("old/", "new/") for c in cases}
@@ -85,7 +88,7 @@ def test_joint_saved_view_preserves_stations_pairs_and_independent_predictions(s
     assert sorted(means.values()) == [.5, 1., 2.]
     assert not applied["inspection_error"]
     rendered = benchmark.render(applied)
-    assert len(rendered) == 23
+    assert len(rendered) == 21
     assert rendered[1].layout.xaxis.title.text == "hours ahead (H)"
     assert len(rendered[6].data) >= 3  # saved forecasts and measured verification
     assert before == {p: sha256_file(p) for p in before}
@@ -109,33 +112,6 @@ def test_new_study_panels_only_run_on_explicit_button(saved_study, monkeypatch):
     assert panel["run"].interactive and panel["applied"].value is None
 
 
-def test_one_panel_period_edits_only_change_pending_controls(saved_study, monkeypatch):
-    catalog, run = saved_study
-    original = {"original/" + p: r for p, r in catalog.items() if "separate" in r["label"]}
-    records = {key: {"label": key, "suite": run.suite, "run": run, "catalog": c}
-               for key, c in (("original", original), ("later", catalog))}
-    monkeypatch.setattr(studies, "available", lambda *a: records)
-    read_saved = benchmark.read_saved
-    monkeypatch.setattr(benchmark, "read_saved", lambda *a: pytest.fail("Switching studies read predictions"))
-    with gr.Blocks() as demo:
-        selector, panel = studies.build(run.suite, run, demo)
-    assert selector.label == "Period"
-    assert selector.value == "later"
-    assert [value for _, value in selector.choices] == ["original", "later"]
-    assert sum(c.get("props", {}).get("label") == "Saved configurations to compare"
-               for c in demo.get_config_file()["components"]) == 1
-    d = panel["initial"]["later"].copy()
-    d["period"] = "original"
-    updates = panel["change_period"](*[d[k] for k in benchmark.KEYS], None, {"busy": False})
-    assert set(updates[0]["value"]) == set(original)
-    assert updates[4] == gr.skip()  # frozen table and plots keep the applied period
-    dep = next(d for d in demo.get_config_file()["dependencies"] if d["targets"] == [(selector._id, "input")])
-    result_ids = {component._id for component in panel["render"][:-2]}
-    assert not result_ids.intersection(dep["outputs"])
-    mixed = {**panel["initial"]["later"], "selected": [*catalog, *original]}
-    result, message = read_saved({"draft": mixed, "previous": None}, panel["catalog"])
-    assert result is None and "cohort" in message
-
 
 def test_missing_or_corrupt_later_artifacts_leave_original_available(saved_study, monkeypatch):
     _, run = saved_study
@@ -154,3 +130,69 @@ def test_missing_or_corrupt_later_artifacts_leave_original_available(saved_study
     found = studies.available("old", run)
     assert found["original"]["run"] is run
     assert "corrupt saved artifact" in found["later"]["error"]
+
+
+def test_extended_view_keeps_old_rows_appends_new_rows_and_marks_partial_coverage(saved_study, monkeypatch):
+    catalog, joint = saved_study
+    original = next(r for r in catalog.values() if "separate stations" in r["label"])
+    first = joint.reference
+    later_path = first.path.parent / "later-source"
+    later_path.mkdir()
+    offset = pd.Timedelta(days=31)
+    def shift(frame):
+        frame = frame.copy()
+        frame["case_id"] = frame.case_id.str.replace("old/", "later/", regex=False)
+        for column in ("origin", "valid_time", "arome_run", "arome_available_at"):
+            if column in frame:
+                frame[column] = pd.to_datetime(frame[column], utc=True) + offset
+        return frame
+    manifest = {**first.manifest, "suite": "later", "cases": shift(first.cases()).to_dict("records")}
+    write_json(later_path / "manifest.json", manifest)
+    for name in ("targets.parquet", "arome_reference.parquet"):
+        shift(pd.read_parquet(first.path / name)).to_parquet(later_path / name, index=False)
+    later = results.Run("later", later_path, "fixture", {}, manifest)
+    baseline = first.path.parent / "later-baseline"
+    baseline.mkdir()
+    part = original["saved_run"]
+    pred = shift(pd.read_parquet(part.path / "predictions.parquet"))
+    pred["point"] += 1
+    pred.to_parquet(baseline / "predictions.parquet", index=False)
+    shift(pd.read_csv(part.path / "case_availability.csv")).to_csv(baseline / "case_availability.csv", index=False)
+    record = json.loads((part.path / "run.json").read_text())
+    record["files_sha256"] = {p.name: sha256_file(p) for p in baseline.iterdir()}
+    write_json(baseline / "run.json", record)
+    second = studies.JointRun(baseline, joint.parent, later, "separate", "independent", {})
+    addition = {**original, "saved_run": second, "summary": {"source_suite": "later",
+                "run_json_sha256": sha256_file(baseline / "run.json")}}
+    source = extended.Source([first, later])
+    before = {p: sha256_file(p) for p in first.path.parent.rglob("*.parquet")}
+    records = [(str(part.path), original), (str(baseline), addition)]
+    run = extended.Run(source, "configuration", records).verified()
+    points = run.point_predictions("configuration", "t")
+    old_points = part.point_predictions(part.models[-1], "t")
+    pd.testing.assert_frame_equal(points[points.case_id.isin(old_points.case_id)].drop(columns="model").reset_index(drop=True),
+                                  old_points.drop(columns="model").reset_index(drop=True))
+    assert len(points) == 192 and points.origin.min() == first.cases().origin.min()
+    assert points.origin.max() == later.cases().origin.max()
+    rows, support = matched(
+        {"model": points}, source.targets(), source.cases(), "t", split="validation")
+    assert support["observed_pairs"] == 192 and rows.abs_err.mean() == 1.5
+    assert set(run.issued_reference(later.cases().iloc[0].case_id, "t").case_id) == {later.cases().iloc[0].case_id}
+    partial = extended.Run(source, "recent-only", records[1:])
+    assert len(partial.point_predictions("recent-only", "t")) == 96
+    assert partial.case_availability().status.value_counts().to_dict() == {"available": 2, "unavailable": 2}
+    assert before == {p: sha256_file(p) for p in before}
+    with pytest.raises(ValueError, match="overlap"):
+        extended.Source([first, first])
+    with pytest.raises(ValueError, match="recipes"):
+        extended.Run(source, "changed", [records[0], ("changed", {**addition, "config": {**addition["config"], "context_days": 90}})])
+    view_catalog = {"appended/configuration": {"label": "Existing configuration", "config": run.run["forecast_config"],
+        "saved_run": run, "summary": {"configuration_id": "configuration", "source_suite": source.suite}}}
+    monkeypatch.setattr(studies, "available", lambda *a: {"old": {"run": first}, "new": {"run": later}})
+    monkeypatch.setattr(extended, "make", lambda *a: (source, view_catalog, None))
+    with gr.Blocks() as demo:
+        panel = studies.build("old", first, demo)
+    props = [c["props"] for c in demo.get_config_file()["components"]]
+    assert not any(p.get("label") in ("Period", "Saved study") for p in props)
+    assert sum(p.get("label") == "Saved configurations to compare" for p in props) == 1
+    assert len(panel["draft"][13].choices) == 2  # both original and recent origins in the same inspector
