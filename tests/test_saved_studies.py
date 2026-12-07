@@ -120,13 +120,14 @@ def test_one_panel_period_edits_only_change_pending_controls(saved_study, monkey
     with gr.Blocks() as demo:
         selector, panel = studies.build(run.suite, run, demo)
     assert selector.label == "Period"
+    assert selector.value == "later"
     assert [value for _, value in selector.choices] == ["original", "later"]
     assert sum(c.get("props", {}).get("label") == "Saved configurations to compare"
                for c in demo.get_config_file()["components"]) == 1
-    d = panel["initial"]["original"].copy()
-    d["period"] = "later"
+    d = panel["initial"]["later"].copy()
+    d["period"] = "original"
     updates = panel["change_period"](*[d[k] for k in benchmark.KEYS], None, {"busy": False})
-    assert set(updates[0]["value"]) == set(catalog)
+    assert set(updates[0]["value"]) == set(original)
     assert updates[4] == gr.skip()  # frozen table and plots keep the applied period
     dep = next(d for d in demo.get_config_file()["dependencies"] if d["targets"] == [(selector._id, "input")])
     result_ids = {component._id for component in panel["render"][:-2]}

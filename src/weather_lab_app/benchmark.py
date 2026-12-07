@@ -473,11 +473,12 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, p
             notes[key] = f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below."
         if record.get("notice"):
             notes[key] += "\n\n" + record["notice"]
-    d0 = initial["original"]
-    matrix = matrices.get("original")
-    origins = origin_choices(cases["original"], d0["inspect_station"])
+    default_period = "later" if initial.get("later", {}).get("selected") else "original"
+    d0 = initial[default_period]
+    matrix = matrices.get(default_period)
+    origins = origin_choices(cases[default_period], d0["inspect_station"])
     gr.Markdown("### All saved matrix configurations · temperature and pressure")
-    matrix_note = gr.Markdown(notes["original"])
+    matrix_note = gr.Markdown(notes[default_period])
     matrix_table = gr.Dataframe(overview_selection(matrix, d0) if matrix else pd.DataFrame(), interactive=False,
         visible=matrix is not None, label="Click rows to choose configurations for the plots below", elem_id="matrix-selector",
         datatype=["bool", "str", "number", "number", "number", "number"], max_height=500, wrap=True, show_search="filter")
@@ -486,7 +487,7 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, p
     request, pending, changed = gr.State(None), gr.State(None), gr.State(True)
     with gr.Row(equal_height=False):
         with gr.Column(scale=1, min_width=290, elem_id="benchmark-config"):
-            period = gr.Dropdown([(p["label"], key) for key, p in periods.items()], value="original",
+            period = gr.Dropdown([(p["label"], key) for key, p in periods.items()], value=default_period,
                                  label="Period", visible=len(periods) > 1)
             cohort = gr.Radio([("AROME-supported", "arome"), ("Broader weather-only", "weather")], value=d0["cohort"], label="Coverage cohort")
             variable = gr.Radio([("Temperature · °C", "t"), ("Pressure · hPa", "pmer")], value="t", label="Prediction variable")
@@ -557,7 +558,7 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, p
         origins = origin_choices(cases[d["period"]], d["inspect_station"]) if d["period"] in cases else []
         if d["origin"] not in {v for _, v in origins}:
             d["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
-        displayed = current["draft"]["period"] if current else "original"
+        displayed = current["draft"]["period"] if current else default_period
         table_update = overview_selection(matrices.get(displayed), d) if displayed == d["period"] else gr.skip()
         return (gr.update(choices=choices, value=d["selected"]), gr.update(choices=origins, value=d["origin"]),
                 *feedback(d, current, busy), table_update)
@@ -579,7 +580,7 @@ def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, p
         *vals, current, busy = values
         d = draft(*vals)
         matrix = matrices.get(d["period"])
-        displayed = current["draft"]["period"] if current else "original"
+        displayed = current["draft"]["period"] if current else default_period
         if displayed != d["period"]:
             return gr.skip(), gr.skip(), "Period change pending — click Run saved comparison.", feedback(d, current, busy)[1], gr.skip()
         # Route by the row's stable label, including after client-side filtering or sorting.
