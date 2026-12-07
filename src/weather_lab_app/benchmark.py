@@ -90,6 +90,14 @@ def _source(run):
     return run.run["source_suite"], hashes["manifest.json"], hashes["targets.parquet"]
 
 
+def saved_run(path, catalog):
+    run = catalog[path].get("saved_run")
+    if run is not None:
+        from weather_lab_app.studies import verified_joint
+        return verified_joint(run)
+    return results.verified_run(Path(path))
+
+
 def _read_horizon(request, catalog):
     """Explicit saved-only worker. Presentation-only Runs reuse the applied row losses."""
     d, previous = request["draft"], request["previous"]
@@ -102,13 +110,13 @@ def _read_horizon(request, catalog):
         runs, frames, names, styles, provenance = [], {}, {}, {}, []
         for number, path in enumerate(d["selected"]):
             record = catalog[path]
-            run = results.verified_run(Path(path))
+            run = saved_run(path, catalog)
             if run.run["forecast_config"] != record["config"]:
                 raise ValueError("Saved discovery configuration differs from run provenance")
             if run.run["source_suite"] != record["summary"]["source_suite"]:
                 raise ValueError("Saved discovery suite differs from run provenance")
             digest = record["summary"].get("run_json_sha256")
-            if digest and sha256_file(Path(path) / "run.json") != digest:
+            if digest and sha256_file(run.path / "run.json") != digest:
                 raise ValueError("Saved discovery run checksum differs")
             if runs and _source(run) != _source(runs[0]):
                 raise ValueError("Saved configurations belong to different suites or source case/target sets")
@@ -124,7 +132,7 @@ def _read_horizon(request, catalog):
                                "Checkpoint revision": run.run["checkpoint"]["revision"],
                                "Windows per model call (recorded)": str(counts) if counts else "not recorded",
                                "Saved configuration": json.dumps(record["config"], sort_keys=True),
-                               "Run SHA-256": sha256_file(Path(path) / "run.json")})
+                               "Run SHA-256": sha256_file(run.path / "run.json")})
         source, reference = runs[0], None
         if d["cohort"] == "arome":
             reference = next((r for r in runs if "arome-raw" in r.models), None)
@@ -132,7 +140,7 @@ def _read_horizon(request, catalog):
                 refpath = next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
                 if refpath is None:
                     raise ValueError("Saved AROME reference is unavailable; select broader weather-only coverage")
-                reference = results.verified_run(Path(refpath))
+                reference = saved_run(refpath, catalog)
             if _source(reference) != _source(source):
                 raise ValueError("AROME reference belongs to a different source case/target set")
             frames["arome-raw"] = reference.point_predictions("arome-raw", d["variable"])
@@ -150,7 +158,7 @@ def _read_horizon(request, catalog):
                 "leaderboard": leaderboard, "annual_support": annual_support,
                 "window_errors": window_result,
                 "frames": frames, "targets": targets, "cases": cases,
-                "reference_path": reference.path if reference else None,
+                "reference_run": reference, "source_run": source,
                 "provenance": pd.DataFrame(provenance)}, "Read saved predictions and targets; no inference, downloads or frozen-score writes."
     except Exception as exc:
         return None, f"Saved comparison unavailable: {type(exc).__name__}: {exc}. Displayed results are unchanged."
@@ -164,7 +172,7 @@ def read_windows(reference, source, catalog, d, frames, targets, cases):
             path = next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
             if path is None:
                 raise ValueError("No saved AROME reference is installed")
-            reference = results.verified_run(Path(path))
+            reference = saved_run(path, catalog)
         if _source(reference) != _source(source):
             raise ValueError("Saved AROME reference belongs to different source cases/targets")
         if "arome-raw" not in predictions:
@@ -196,18 +204,18 @@ def read_saved(request, catalog):
         case = result["cases"].set_index("case_id").loc[d["origin"]]
         if case.station != d["inspect_station"]:
             raise ValueError("Forecast origin does not belong to the selected inspector station")
-        refpath = result["reference_path"] or next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
+        refpath = next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
+        ref = result["reference_run"] or (saved_run(refpath, catalog) if refpath else None)
         reference = None
-        if refpath:
-            ref = results.verified_run(Path(refpath))
-            if _source(ref) != _source(results.load_run(Path(d["selected"][0]))):
+        if ref is not None:
+            if _source(ref) != _source(result["source_run"]):
                 raise ValueError("Inspector AROME reference belongs to different source cases/targets")
             reference = ref.issued_reference(d["origin"], d["variable"])
         inspection = one_forecast(result["frames"], result["targets"], result["cases"],
                                   d["origin"], d["variable"], reference)
         availability = []
         for path in d["selected"]:
-            saved = results.load_run(Path(path)).case_availability()
+            saved = saved_run(path, catalog).case_availability()
             saved = saved[saved.case_id.eq(d["origin"])]
             availability.append({"Configuration": result["names"][path],
                                  "Status": saved.status.iloc[0] if len(saved) else "not recorded",
@@ -385,9 +393,9 @@ def render_calendar(applied):
     return note, daily, monthly.round(4), hourly, detail
 
 
-def overview(suite, catalog, run):
+def overview(suite, catalog, run, saved=None):
     """Prepare the fixed matrix selector from verified frozen aggregates, once at build time."""
-    saved = results.saved_matrix(suite, catalog)
+    saved = saved if saved is not None else results.saved_matrix(suite, catalog)
     if saved is None:
         raise ValueError("No frozen all-configuration comparison is installed locally or on the mounted bucket")
     configurations = saved["provenance"]["configurations"]
@@ -426,8 +434,8 @@ def overview_selection(matrix, d):
     return table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"}, na_rep="Unavailable")
 
 
-def build(suite, run, demo):
-    catalog = results.saved_configurations(suite)
+def build(suite, run, demo, *, catalog=None, saved_matrix=None, autoload=True, namespace=""):
+    catalog = results.saved_configurations(suite) if catalog is None else catalog
     gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. Change settings, then click **Run saved comparison**.")
     if not catalog:
         gr.Markdown("No saved hourly 48-hour configurations found locally or on the mounted bucket. "
@@ -446,19 +454,19 @@ def build(suite, run, demo):
             d0["origin"] = supported[-1]
     gr.Markdown("### All saved matrix configurations · temperature and pressure")
     try:
-        matrix = overview(suite, catalog, run)
+        matrix = overview(suite, catalog, run, saved_matrix)
         gr.Markdown(matrix["note"])
     except Exception as exc:
         matrix = None
         gr.Markdown(f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below.")
     matrix_table = gr.Dataframe(overview_selection(matrix, d0) if matrix else pd.DataFrame(), interactive=False,
-        visible=matrix is not None, label="Click rows to choose configurations for the plots below", elem_id="matrix-selector",
+        visible=matrix is not None, label="Click rows to choose configurations for the plots below", elem_id="matrix-selector" + namespace,
         datatype=["bool", "str", "number", "number", "number", "number"], max_height=500, wrap=True, show_search="filter")
     status = gr.Markdown()
-    applied, guard = gr.State(None), gr.State({"busy": True})
+    applied, guard = gr.State(None), gr.State({"busy": autoload})
     request, pending, changed = gr.State(None), gr.State(None), gr.State(True)
     with gr.Row(equal_height=False):
-        with gr.Column(scale=1, min_width=290, elem_id="benchmark-config"):
+        with gr.Column(scale=1, min_width=290, elem_id="benchmark-config" + namespace):
             cohort = gr.Radio([("AROME-supported", "arome"), ("Broader weather-only", "weather")], value=d0["cohort"], label="Coverage cohort")
             variable = gr.Radio([("Temperature · °C", "t"), ("Pressure · hPa", "pmer")], value="t", label="Prediction variable")
             with gr.Accordion("Filter saved configurations", open=False):
@@ -477,8 +485,8 @@ def build(suite, run, demo):
             calendar_clock = gr.Radio([("Target valid time", "valid_time"), ("Forecast origin", "origin")], value="valid_time", label="Calendar grouping (UTC)")
             calendar_lead = gr.Dropdown([("All 48 leads", "all")] + [(f"Lead {h} h", str(h)) for h in range(1, 49)], value="all", label="Calendar lead selection")
             calendar_spread = gr.Checkbox(False, label="Daily ±1 SD bars")
-            button = gr.Button("Run saved comparison", variant="primary", interactive=False)
-        with gr.Column(scale=3, min_width=500, elem_id="benchmark-results"):
+            button = gr.Button("Run saved comparison", variant="primary", interactive=bool(d0["selected"]) and not autoload)
+        with gr.Column(scale=3, min_width=500, elem_id="benchmark-results" + namespace):
             message = gr.Markdown()
             gr.Markdown("### 2026 temperature leaderboard")
             leaderboard_note, leaderboard_plot = gr.Markdown(), gr.Plot(show_label=False)
@@ -564,9 +572,12 @@ def build(suite, run, demo):
      .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
      .then(render, [applied, changed], outputs)
      .then(finish, controls + [applied, guard], [status, button], queue=False))
-    (demo.load(lambda: worker({"draft": d0, "previous": None}), None, [pending, message])
-     .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
-     .then(render, [applied, changed], outputs)
-     .then(finish, controls + [applied, guard], [status, button], queue=False))
+    if autoload:
+        (demo.load(lambda: worker({"draft": d0, "previous": None}), None, [pending, message])
+         .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
+         .then(render, [applied, changed], outputs)
+         .then(finish, controls + [applied, guard], [status, button], queue=False))
+    else:
+        status.value = "Choose saved configurations and an origin, then click Run saved comparison."
     return {"draft": controls, "applied": applied, "run": button, "render": outputs, "submission": guard,
             "captured_request": request, "catalog": catalog, "matrix": matrix_table, "matrix_data": matrix}

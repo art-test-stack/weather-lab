@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from weather_lab_app import zerogpu, plots, forecast_state as forecast, forecast_view as view, benchmark as bench, prospective, results
+from weather_lab_app import zerogpu, plots, forecast_state as forecast, forecast_view as view, prospective, results
 
 import sys
 from pathlib import Path
@@ -274,7 +274,9 @@ def build() -> gr.Blocks:
                 benchmark_source = gr.Radio([("Saved Benchmark", "saved"), ("Collected evaluation", "collected")],
                                              value="saved", label="Results source")
                 with gr.Group() as saved_group:
-                    saved_panel = bench.build(benchmark_suite, results.RUNS[benchmark_suite], demo)
+                    from weather_lab_app import studies
+                    study, study_panels = studies.build(benchmark_suite, results.RUNS[benchmark_suite], demo)
+                    saved_panel = study_panels["original"]
                 with gr.Group(visible=False) as collected_group:
                     collected_panel = prospective.build(benchmark_suite)
                 benchmark_source.input(
@@ -322,7 +324,8 @@ def build() -> gr.Blocks:
         # handles for tests (event-graph checks): the draft controls and the applied outputs
         demo.wl = {"draft": draft_in, "applied": applied, "run": e_btn, "render": render_out, "status": status,
                    "submission": submission, "captured_request": captured_request,
-                   "saved_benchmark": saved_panel, "collected_evaluation": collected_panel, "benchmark_source": benchmark_source,
+                   "saved_benchmark": saved_panel, "saved_studies": study_panels, "study": study,
+                   "collected_evaluation": collected_panel, "benchmark_source": benchmark_source,
                    "advanced": [resid_vars, atmos_fields, tend_lags, systems, band, err_mode, show_old]}
     return demo
 
