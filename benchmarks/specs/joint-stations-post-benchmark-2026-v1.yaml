@@ -1,0 +1,15 @@
+suite: joint-stations-post-benchmark-2026-v1
+source_artifact: 91ce976b8b9ddd5c6adc2c9a11aae4c539a7b856e81437b92b9f4d2ce73c0d5a
+manifest_sha256: 6db5b3fa289280a130da4d8a7be98e2b4d5131831dec37b94de5316a0428a4d9
+targets_sha256: e95f66b55c281e33b506951c24a369ea5761ee61f7890afc4e44b9c2d28f73d1
+protocol_sha256: 8111433b5a0de30695c8a2dea2b779610bc76242246be0fbe038e17feb45443f
+n_cases: 1876
+n_eligible: 1870
+native_channels:
+- 07149/t
+- 07149/pmer
+- 07630/t
+- 07630/pmer
+reference_matrix: runs/post-benchmark-2026-mps-batch8-v1
+regenerate: weather-lab joint-stations --config configs/joint_stations_post_benchmark_2026_v1.yaml
+  --out runs/joint-stations-post-benchmark-2026-v1

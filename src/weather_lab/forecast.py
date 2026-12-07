@@ -152,10 +152,14 @@ class ForecastBatch:
         bounds = {"t": (-60, 60), "pmer": (850, 1100), "u": (-80, 80), "v": (-80, 80)}
         for i, var in enumerate(self.variables):
             vals = self.point[:, i]
-            lo, hi = bounds[var]
+            station, separator, field = var.partition("/")
+            physical = field if separator and len(station) == 5 and station.isdigit() else var
+            if physical not in bounds:
+                raise ValueError(f"{self.model}: unknown physical variable {var}")
+            lo, hi = bounds[physical]
             bad = np.isfinite(vals) & ((vals < lo) | (vals > hi))
             if bad.any():
-                raise ValueError(f"{self.model}: {var} outside [{lo}, {hi}] {unit_of(var)}: {vals[bad][:3]}")
+                raise ValueError(f"{self.model}: {var} outside [{lo}, {hi}] {unit_of(physical)}: {vals[bad][:3]}")
 
     def to_frame(self, batch: CaseBatch, suite: str, *, arome_baseline: np.ndarray | None = None) -> pd.DataFrame:
         """One row per positive lead; optional baseline records errors of already-restored weather forecasts."""

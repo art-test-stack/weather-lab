@@ -1,0 +1,13 @@
+suite: joint-stations-post-benchmark-2026-v1
+manifest: benchmarks/manifests/joint-stations-post-benchmark-2026-v1.json
+label: Joint Paris-Orly and Toulouse-Blagnac historical replay; no training or held-out claim
+source_artifact: 91ce976b8b9ddd5c6adc2c9a11aae4c539a7b856e81437b92b9f4d2ce73c0d5a
+reference_matrix: runs/post-benchmark-2026-mps-batch8-v1
+stations: ['07149', '07630']
+variables: [t, pmer]
+models: [Timestral-28M, Timestral-209M, t0-gamma]
+setups: [raw, arome]
+context_days: 30
+horizon_h: 48
+observation_delay_hours: 3
+precision: bf16
