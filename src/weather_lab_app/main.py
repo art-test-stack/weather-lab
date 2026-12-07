@@ -264,6 +264,11 @@ def build() -> gr.Blocks:
 
             # ---------------- benchmark
             with gr.Tab("Benchmark", id="benchmark"):
+                gr.Markdown("### ⚠️ DATA LOADING\n"
+                            "Wait 30 seconds to 1 minute for the benchmark results to load on the page.\n\n"
+                            "Once the data and plots have loaded, the page layout may not adjust correctly, "
+                            "preventing you from scrolling to the bottom. To fix this, open and close a "
+                            "drop-down menu, such as one below a plot.", elem_classes="benchmark-loading")
                 benchmark_suite = "hourly-2026-v3" if "hourly-2026-v3" in results.RUNS else next(
                     (s for s, r in results.RUNS.items() if not r.run.get("exploration")), DEFAULT_SUITE)
                 benchmark_source = gr.Radio([("Saved Benchmark", "saved"), ("Collected evaluation", "collected")],
