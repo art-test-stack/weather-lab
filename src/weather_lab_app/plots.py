@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from weather_lab.forecast import qcol
-from weather_lab_app.labels import OBS_COLOR, model_name, model_style, unit, variable_name
+from weather_lab_app.labels import MODEL_RELEASE_DATES, OBS_COLOR, model_name, model_style, unit, variable_name
 from weather_lab_app.results import station_label
 
 INK, INK2, GRID, SURFACE, FORECAST_BG = "#0b0b0b", "#52514e", "#e6e5e1", "#fcfcfb", "#eef4fb"
@@ -280,6 +280,23 @@ def calendar_errors(table: pd.DataFrame, variable: str, period: str, clock: str,
                    height=440, legend_top=False)
     fig.update_layout(legend={"orientation": "h", "yanchor": "top", "y": -0.25, "x": 0}, margin={"b": 120})
     return fig
+
+
+def mark_model_releases(fig: go.Figure, checkpoints: dict[str, str]) -> None:
+    """Mark the public launch day for each model plotted on this date axis."""
+    releases: dict[str, set[str]] = {}
+    for trace in fig.data:
+        model = checkpoints.get(trace.legendgroup)
+        if model in MODEL_RELEASE_DATES:
+            releases.setdefault(MODEL_RELEASE_DATES[model], set()).add(model)
+    for index, (day, models) in enumerate(sorted(releases.items())):
+        fig.add_vline(x=day, line_color=INK2, line_dash="dot", line_width=1)
+        # Alternate label sides so launches a few days apart stay legible.
+        left = index % 2 == 0
+        fig.add_annotation(x=day, y=0.98, xref="x", yref="paper", showarrow=False,
+                           xanchor="right" if left else "left", xshift=-5 if left else 5,
+                           yanchor="top", align="right" if left else "left", bgcolor=SURFACE,
+                           text=" / ".join(sorted(models)) + f"<br>Released {day}")
 
 
 def forecast_windows(table: pd.DataFrame, variable: str, names: dict | None = None,

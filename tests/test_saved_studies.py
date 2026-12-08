@@ -90,6 +90,9 @@ def test_joint_saved_view_preserves_stations_pairs_and_independent_predictions(s
     rendered = benchmark.render(applied)
     assert len(rendered) == 21
     assert rendered[1].layout.xaxis.title.text == "hours ahead (H)"
+    for chart in (rendered[9], rendered[17]):
+        assert [line.x0 for line in chart.layout.shapes] == ["2026-10-15"]
+    assert not rendered[11].layout.shapes  # hour-of-day axis
     assert len(rendered[6].data) >= 3  # saved forecasts and measured verification
     assert before == {p: sha256_file(p) for p in before}
     foreign = dict(catalog)

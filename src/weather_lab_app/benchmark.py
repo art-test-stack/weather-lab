@@ -163,6 +163,7 @@ def _read_horizon(request, catalog):
                 "leaderboard": leaderboard, "annual_support": annual_support,
                 "window_errors": window_result,
                 "frames": frames, "targets": targets, "cases": cases,
+                "checkpoints": {path: catalog[path]["config"]["model"] for path in d["selected"]},
                 "reference_run": reference, "source_run": source,
                 "provenance": pd.DataFrame(provenance)}, "Read saved predictions and targets; no inference, downloads or frozen-score writes."
     except Exception as exc:
@@ -305,6 +306,8 @@ def render_windows(applied):
     fig = plots.forecast_windows(table, applied["draft"]["variable"], names=names, styles=applied["styles"])
     gains = plots.correction_gains(table, saved["corrected"], applied["draft"]["variable"],
                                   names=names, styles=applied["styles"])
+    for date_plot in (fig, *gains):
+        plots.mark_model_releases(date_plot, applied["checkpoints"])
     table["model"] = table.model.map(names)
     detail = table.rename(columns={"model": "Configuration", "case_id": "Saved window", "station": "Station", "origin": "Origin (UTC)",
                                    "mae": "48-hour MAE", "n": "Available pairs / 48", "complete": "Complete"})
@@ -388,6 +391,7 @@ def render_calendar(applied):
             "These are descriptive spreads, not confidence intervals; overlapping windows are dependent. Empty buckets remain gaps.")
     daily = plots.calendar_errors(tables["day"], d["variable"], "day", d["calendar_clock"],
                                    d["calendar_spread"], applied["names"], applied["styles"])
+    plots.mark_model_releases(daily, applied["checkpoints"])
     hourly = plots.calendar_errors(tables["hour"], d["variable"], "hour", d["calendar_clock"],
                                     True, applied["names"], applied["styles"])
     for table in tables.values():

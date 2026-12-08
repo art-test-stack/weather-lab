@@ -337,6 +337,15 @@ for _new, _old in [("rag-weather-2026-hourly-v2", "rag-weather-2026-v1"),
                    ("rag-arome-error-2026-hourly-v2", "rag-arome-error-2026-v1")]:
     EXPERIMENTS[_new] = {**EXPERIMENTS[_old], "name": EXPERIMENTS[_old]["name"] + " · hourly sliding windows"}
 
+MODEL_RELEASE_DATES = {
+    # https://mistral.ai/news/timestral/
+    "Timestral-5M": "2026-10-15",
+    "Timestral-28M": "2026-10-15",
+    "Timestral-209M": "2026-10-15",
+    # https://www.theforecastingcompany.com/blog/t0-gamma/
+    "t0-gamma": "2026-10-13",
+}
+
 EXPERIMENTS["hourly-2026-v3"] = {**EXPERIMENTS["hourly-2026-v2"],
                                 "caveat": "All available three-hourly AROME issues; incomplete windows remain unavailable."}
 EXPERIMENTS["hourly-2026-extended-view-v1"] = {
