@@ -126,3 +126,21 @@ The page reads saved matrix results and never executes models. New native Timest
 The v3 RAG configurations build one-hour sliding candidate windows. Weather analogues remain frozen to pre-2026 observations, with same-station/hour/season filters. AROME-error candidates may use earlier 2026 cases only after their entire outcome window plus the observation delay is strictly earlier than the query decision. Index identities separate old daily and new hourly artifacts; Development execution requires an hourly index of its pinned archive. Index building is CPU work; model inference requires an explicit CLI run or Forecast Run action.
 
 Prepare or verify the pinned suite with `uv run weather-lab prepare-hourly-benchmark`. Extend an existing archive without redownloading observations with `uv run weather-lab rag extend-issued --archive <id>`; verified response files survive interrupted commands. A changed archive or protocol requires a new version; the pinned suite is never overwritten. Build Space content locally with `uv run weather-lab-app build-space --out <directory>`. Uploading that build or publishing matrix results is a separate explicit action. Saved Benchmark edits stay pending until Run saved comparison; support, variables and splits remain separate.
+
+## Late-2026 historical replay
+
+The frozen `hourly-post-benchmark-2026-v1` suite records the window, source artifact, and file hashes in
+[`configs/hourly_post_benchmark_2026_v1.yaml`](../configs/hourly_post_benchmark_2026_v1.yaml) and
+[`benchmarks/specs/hourly-post-benchmark-2026-v1.yaml`](../benchmarks/specs/hourly-post-benchmark-2026-v1.yaml).
+Named AROME runs come from the Open-Meteo archive and station measurements come from Météo-France. Replay
+assumes a three-hour availability delay. The observations and saved results are retrospective.
+
+[`configs/hourly_matrix_post_benchmark_2026_v1.yaml`](../configs/hourly_matrix_post_benchmark_2026_v1.yaml)
+selects 39 recipes from the original hourly Benchmark by saved run SHA-256. It changes only the data and
+the retrieval index IDs. The historical growing indexes keep the original parent scaling and retrieval rules.
+New windows can enter the search only after their full continuation and delay, strictly before the query
+cutoff. The frozen parent and extension IDs in the matrix remain fixed.
+
+For read-only score verification, use a separate output directory as described in [the replay guide](../PROSPECTIVE.md).
+The [historical checksum specification](https://github.com/art-test-stack/weather-lab/blob/1a12c89ccb04420c038c11c25f511eafd15d9999/benchmarks/specs/hourly-2026-extended-view-v1.yaml#L5-L11)
+records the expected score and support SHA-256 for both periods.

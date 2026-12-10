@@ -20,6 +20,29 @@ POINT_COLUMNS = [*KEYS, "station", "origin", "valid_time", "model", "point"]
 
 
 def configurations(config):
+    if config.get("saved_catalog"):
+        from dataclasses import replace
+        from weather_lab.saved_catalog import configuration, saved_configurations
+
+        result = []
+        selected = set(config.get("saved_run_sha256", []))
+        matched = set()
+        for record in saved_configurations(config["saved_catalog"]).values():
+            summary = record.get("summary", {})
+            digest = summary.get("run_json_sha256")
+            if selected and digest not in selected:
+                continue
+            cfg = configuration(record["config"])
+            if cfg.retrieval_method != "none":
+                cfg = replace(cfg, retrieval_index=config["growing_indexes"][cfg.retrieval_index])
+            name = summary.get("configuration_id", record["label"].replace(" · ", "/"))
+            result.append((name, cfg))
+            matched.add(digest)
+        if selected and matched != selected:
+            raise ValueError("a pinned configuration from the reference matrix is not installed")
+        if not result or len({name for name, _ in result}) != len(result):
+            raise ValueError("saved Benchmark catalog is empty or has duplicate names")
+        return result
     result = []
     for model in config["checkpoints"]:
         for setup in config["setups"]:
@@ -54,7 +77,8 @@ def completed(out, config, configs):
 def plan(config, device):
     files = ("local_benchmark.py", "development.py", "forecast.py", "forecast_config.py", "hourly_benchmark.py",
              "features.py", "t0_adapter.py", "rag_adapters.py", "rag_index.py", "rag_arome_error.py", "rag_evaluate.py",
-             "arome_inputs.py", "precision.py", "models.py", "suite.py", "common.py", "evaluate.py", "scoring.py")
+             "arome_inputs.py", "precision.py", "models.py", "suite.py", "common.py", "evaluate.py", "scoring.py",
+             "growing_rag.py")
     runtime = environment()
     return {"matrix": config["matrix"], "suite": config["suite"], "source_artifact": config["source_artifact"],
             "device": device, "inference_batch_size": BATCH_SIZE,
@@ -87,7 +111,9 @@ def run(config, out, device="cpu", predict=None, log=print):
     if read_json(source / "run.json")["suite"] != config["suite"]:
         raise ValueError("matrix source artifact differs from its suite")
     for key in ("weather_index", "error_index"):
-        meta = read_json(Store().get("indexes", config[key]) / "index.json")
+        from weather_lab.rag_index import load_index
+
+        meta = load_index(Store().get("indexes", config[key]), allow_growing=bool(config.get("growing_indexes"))).meta
         if (meta["archive_id"] != read_json(source / "run.json")["archive_id"]
                 or meta["variables"] != ["t", "pmer"] or meta["context_hours"] != config["context_days"] * 24
                 or meta["horizon_hours"] < config["horizon_h"] + 3 or meta["observation_delay_hours"] != 3
