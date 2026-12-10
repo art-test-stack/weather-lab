@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from weather_lab.common import ROOT, STATION_NAMES, read_json
@@ -16,18 +15,6 @@ from weather_lab_app.labels import EXPERIMENT_ORDER, EXPERIMENTS, model_name
 
 
 RUNS: dict = {}  # loaded saved-run catalogue; session draft/applied state stays in gr.State
-
-def training_status(model: str) -> str:
-    if model.startswith(("timestral", "t0")):
-        return "pretrained, no local fine-tuning"
-    if model == "climatology":
-        return "fitted on fitting period"
-    if model == "arome-raw":
-        return "external NWP (issued run)"
-    if model == "arome-biascorr":
-        return "post-processing of AROME (recent errors)"
-    return "no fitting"
-
 
 @dataclass
 class Run:
@@ -405,91 +392,3 @@ def forecast_csv(rows: pd.DataFrame, obs: pd.DataFrame) -> pd.DataFrame:
     out = rows[[c for c in cols if c in rows]].merge(obs.rename(columns={"time": "valid_time"}), on="valid_time",
                                                        how="left")
     return out
-
-
-# --------------------------------------------------------------------------- input history (provenance)
-
-NON_HISTORY = {"persistence": "last observation at or before the forecast time",
-               "seasonal-naive-24h": "observation 24 h before each valid time",
-               "climatology": "no case history (quantiles fitted on the fitting period)",
-               "arome-raw": "none (issued AROME run)"}
-AROME_HISTORY = {None: "not used", "archived": "archived AROME runs available at the time",
-                 "substituted_observations": "station observations substituted (not AROME)",
-                 "observations": "station observations substituted (not AROME)",
-                 "missing": "missing (past segment left empty)"}
-
-
-def input_history(run: Run) -> pd.DataFrame:
-    if "systems" not in (getattr(run, "run", None) or {}):        # no provenance recorded: everything Unknown
-        return pd.DataFrame(columns=["summary", "requested_days", "arome_history"]).rename_axis("model")
-    return _input_history(run.path) if run.path.exists() else _compute_input_history(run)
-
-
-@lru_cache(maxsize=8)
-def _input_history(path: Path) -> pd.DataFrame:
-    return _compute_input_history(load_run(path))
-
-
-def _compute_input_history(run: Run) -> pd.DataFrame:
-    """Per system: requested and effective target history, cadence and AROME-history construction/coverage,
-    recomputed from the run's own provenance (run.json params, manifest, saved observation windows, AROME
-    extract). Unknown when the run did not record a context."""
-    step = pd.Timedelta(hours=run.step_hours)
-    cases = run.cases()
-    cases = cases[cases["eligible"]] if "eligible" in cases else cases
-    obs = run.observations()
-    arome = run.arome_extract()
-    rows = []
-    for sysrec in run.run["systems"]:
-        mid, params = sysrec["id"], sysrec.get("params") or {}
-        base = {"model": mid, "cadence_h": run.step_hours, "requested_days": None, "requested_steps": None,
-                "effective_min": None, "effective_max": None, "cases_short": 0, "n_cases": len(cases),
-                "arome_history": "", "arome_cov_min": None, "arome_cov_max": None, "arome_cov_median": None}
-        if not mid.startswith("timestral"):
-            rows.append({**base, "summary": NON_HISTORY.get(mid, "see Methods")})
-            continue
-        days = params.get("context_days")
-        if days is None:
-            rows.append({**base, "summary": "Unknown (context not recorded in this run)"})
-            continue
-        steps = int(days * 24 // run.step_hours)
-        delay = pd.Timedelta(hours=(sysrec.get("input_alignment") or {}).get("observation_delay_hours", 0))
-        variables = [v for v in sysrec.get("variables", []) if v in obs]
-        counts = []
-        for c in cases.itertuples():
-            end = c.origin - delay
-            o = obs[(obs["station"] == c.station) & (obs["time"] > end - steps * step) & (obs["time"] <= end)]
-            counts.append(int(o[variables].notna().all(axis=1).sum()) if variables else 0)
-        counts = pd.Series(counts, dtype=int)
-        mode = params.get("arome")
-        cov = None
-        if mode == "archived" and arome is not None and len(cases):
-            from weather_lab import arome as arome_mod
-
-            origins = cases["origin"].dt.tz_convert(None).to_numpy().astype("datetime64[ns]")
-            times = origins[:, None] - delay.to_timedelta64() + (
-                np.arange(-(steps - 1), 1) * np.timedelta64(run.step_hours, "h"))[None]
-            vals, _, _ = arome_mod.archived_history(arome, cases["station"].to_numpy(), origins, times, ["t"])
-            cov = pd.Series(np.isfinite(vals[:, 0]).mean(axis=1))
-        rows.append({**base, "requested_days": days, "requested_steps": steps,
-                     "effective_min": int(counts.min()), "effective_max": int(counts.max()),
-                     "cases_short": int((counts < steps).sum()), "arome_history": AROME_HISTORY.get(mode, str(mode)),
-                     "arome_cov_min": None if cov is None else float(cov.min()),
-                     "arome_cov_max": None if cov is None else float(cov.max()),
-                     "arome_cov_median": None if cov is None else float(cov.median()),
-                     "summary": history_text(days, steps, int(counts.min()), int(counts.max()), run.step_hours)})
-    return pd.DataFrame(rows).set_index("model")
-
-
-def history_text(days: float, steps: int, lo: int, hi: int, step_hours: int) -> str:
-    eff = f"{lo}" if lo == hi else f"{lo}–{hi}"
-    return f"{days:g} d ({int(days * 24)} h, {steps} × {step_hours} h steps; observed {eff} of {steps} per case)"
-
-
-def arome_history_text(r: pd.Series) -> str:
-    if not r["arome_history"] or r["arome_history"] == "not used":
-        return "not used"
-    if r["arome_cov_min"] is None or pd.isna(r["arome_cov_min"]):
-        return r["arome_history"]
-    return (f"{r['arome_history']}: {r['arome_cov_min']:.0%}–{r['arome_cov_max']:.0%} of the window "
-            f"(median {r['arome_cov_median']:.0%})")
