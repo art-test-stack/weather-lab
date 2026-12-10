@@ -132,15 +132,36 @@ Prepare or verify the pinned suite with `uv run weather-lab prepare-hourly-bench
 The frozen `hourly-post-benchmark-2026-v1` suite records the window, source artifact, and file hashes in
 [`configs/hourly_post_benchmark_2026_v1.yaml`](../configs/hourly_post_benchmark_2026_v1.yaml) and
 [`benchmarks/specs/hourly-post-benchmark-2026-v1.yaml`](../benchmarks/specs/hourly-post-benchmark-2026-v1.yaml).
-Named AROME runs come from the Open-Meteo archive and station measurements come from Météo-France. Replay
+Named AROME runs come from Météo-France via the [Open-Meteo Single Runs archive](https://open-meteo.com/en/docs/single-runs-api)
+and station measurements come from Météo-France. Replay
 assumes a three-hour availability delay. The observations and saved results are retrospective.
 
 [`configs/hourly_matrix_post_benchmark_2026_v1.yaml`](../configs/hourly_matrix_post_benchmark_2026_v1.yaml)
-selects 39 recipes from the original hourly Benchmark by saved run SHA-256. It changes only the data and
+selects 39 recipes from the [original hourly matrix](../configs/hourly_matrix_2026_bf16_v2.yaml) by saved run SHA-256. It changes only the data and
 the retrieval index IDs. The historical growing indexes keep the original parent scaling and retrieval rules.
 New windows can enter the search only after their full continuation and delay, strictly before the query
 cutoff. The frozen parent and extension IDs in the matrix remain fixed.
 
-For read-only score verification, use a separate output directory as described in [the replay guide](../PROSPECTIVE.md).
-The [historical checksum specification](https://github.com/art-test-stack/weather-lab/blob/1a12c89ccb04420c038c11c25f511eafd15d9999/benchmarks/specs/hourly-2026-extended-view-v1.yaml#L5-L11)
-records the expected score and support SHA-256 for both periods.
+### Verify the saved comparison
+
+Make the original `hourly-2026-v3` catalog and the pinned late source suite available in the checkout
+or its configured local bucket mount. Keep the saved forecasts and all case data read-only. In a
+scratch directory under `.tmp/codex/`, add a `runs` symlink to the saved late matrix's `runs`
+directory. The comparator creates its own `comparisons` directory in that scratch location.
+
+```bash
+weather-lab --offline local-benchmark compare \
+  --config configs/hourly_matrix_post_benchmark_2026_v1.yaml --out "$scratch"
+```
+
+Check the local source and catalog before running the command, and disable network access during
+verification. The command scores existing predictions without loading model weights. Compare
+`common_support.parquet` and `shared_arome_metrics.csv` with the
+[original committed checksums](https://github.com/art-test-stack/weather-lab/blob/1a12c89ccb04420c038c11c25f511eafd15d9999/benchmarks/specs/hourly-2026-extended-view-v1.yaml#L5-L11).
+Keep the original `provenance.json` with the scores. Re-scoring after a code move can change the
+comparator hash in the new provenance.
+
+The original execution used the source tree at
+[`bbf053c`](https://github.com/art-test-stack/weather-lab/commit/bbf053ccd24897cae7d393d9fc2f45ea6186aa08).
+It recorded mixed bf16 on MPS with eight cases per batch. Repeated t0-gamma MPS/bf16 calls can differ
+slightly. Byte-for-byte score reproduction applies to the saved forecasts.
