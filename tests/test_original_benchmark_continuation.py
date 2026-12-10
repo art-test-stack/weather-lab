@@ -70,3 +70,12 @@ def test_original_matrix_pins_published_runs_and_refuses_missing_ones(monkeypatc
     assert configurations(config) == [("Timestral-28M/raw", cfg)]
     with pytest.raises(ValueError, match="not installed"):
         configurations({**config, "saved_run_sha256": ["b" * 64]})
+
+
+def test_saved_catalog_configuration_rejects_different_feature_version():
+    cfg = ForecastConfig.make("Timestral-28M", features=["solar"], targets=("t", "pmer"), step_hours=1)
+    recorded = cfg.as_dict()
+    assert saved_catalog.configuration(recorded) == cfg
+    recorded["features"][0]["version"] += 1
+    with pytest.raises(ValueError, match="feature version no longer reproduces exactly"):
+        saved_catalog.configuration(recorded)

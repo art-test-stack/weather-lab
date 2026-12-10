@@ -22,8 +22,7 @@ POINT_COLUMNS = [*KEYS, "station", "origin", "valid_time", "model", "point"]
 def configurations(config):
     if config.get("saved_catalog"):
         from dataclasses import replace
-        from weather_lab.saved_catalog import saved_configurations
-        from weather_lab.prospective import configuration
+        from weather_lab.saved_catalog import configuration, saved_configurations
 
         result = []
         selected = set(config.get("saved_run_sha256", []))

@@ -1,8 +1,0 @@
-suite: hourly-2026-extended-view-v1
-manifest: benchmarks/manifests/hourly-2026-extended-view-v1.json
-label: Original saved 2026 Benchmark plus later October–December results
-sources:
-  - suite: hourly-2026-v3
-    artifact: 0aac87538da2016cf7d4a8265088de1da1f6b0feb8c63dbeb74a49b45322399b
-  - suite: hourly-post-benchmark-2026-v1
-    artifact: 91ce976b8b9ddd5c6adc2c9a11aae4c539a7b856e81437b92b9f4d2ce73c0d5a

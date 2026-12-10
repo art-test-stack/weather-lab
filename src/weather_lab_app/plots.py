@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from weather_lab.forecast import qcol
-from weather_lab_app.labels import MODEL_RELEASE_DATES, OBS_COLOR, model_name, model_style, unit, variable_name
+from weather_lab_app.labels import OBS_COLOR, model_name, model_style, unit, variable_name
 from weather_lab_app.results import station_label
 
 INK, INK2, GRID, SURFACE, FORECAST_BG = "#0b0b0b", "#52514e", "#e6e5e1", "#fcfcfb", "#eef4fb"
@@ -282,23 +282,6 @@ def calendar_errors(table: pd.DataFrame, variable: str, period: str, clock: str,
     return fig
 
 
-def mark_model_releases(fig: go.Figure, checkpoints: dict[str, str]) -> None:
-    """Mark the public launch day for each model plotted on this date axis."""
-    releases: dict[str, set[str]] = {}
-    for trace in fig.data:
-        model = checkpoints.get(trace.legendgroup)
-        if model in MODEL_RELEASE_DATES:
-            releases.setdefault(MODEL_RELEASE_DATES[model], set()).add(model)
-    for index, (day, models) in enumerate(sorted(releases.items())):
-        fig.add_vline(x=day, line_color=INK2, line_dash="dot", line_width=1)
-        # Alternate label sides so launches a few days apart stay legible.
-        left = index % 2 == 0
-        fig.add_annotation(x=day, y=0.98, xref="x", yref="paper", showarrow=False,
-                           xanchor="right" if left else "left", xshift=-5 if left else 5,
-                           yanchor="top", align="right" if left else "left", bgcolor=SURFACE,
-                           text=" / ".join(sorted(models)) + f"<br>Released {day}")
-
-
 def forecast_windows(table: pd.DataFrame, variable: str, names: dict | None = None,
                      styles: dict | None = None) -> go.Figure:
     """One line per system: equal-location means of complete windows at each origin."""
@@ -311,7 +294,7 @@ def forecast_windows(table: pd.DataFrame, variable: str, names: dict | None = No
         name = (names or {}).get(model, model_name(model))
         group = model_rows.groupby("origin", sort=True).agg(
             mae=("mae", "mean"), locations=("station", "nunique"), pairs=("n", "sum")).reset_index()
-        fig.add_trace(go.Scatter(x=group.origin, y=group.mae, mode="lines+markers" if len(group) == 1 else "lines", name=name, legendgroup=model,
+        fig.add_trace(go.Scatter(x=group.origin, y=group.mae, mode="lines", name=name, legendgroup=model,
             line={"color": color, "dash": dash, "width": width}, connectgaps=False,
             customdata=list(zip(group.locations, group.pairs)),
             hovertemplate="Origin %{x}<br>Mean location 48-hour MAE %{y:.3f} " + unit(variable)
@@ -343,7 +326,7 @@ def correction_gains(table: pd.DataFrame, corrected: list[str], variable: str,
         for fig, magnitude in ((signed, False), (absolute, True)):
             label = "|Gain|" if magnitude else "Gain"
             fig.add_trace(go.Scatter(x=group.origin, y=group.gain.abs() if magnitude else group.gain,
-                mode="lines+markers" if len(group) == 1 else "lines", name=name, legendgroup=model, connectgaps=False,
+                mode="lines", name=name, legendgroup=model, connectgaps=False,
                 line={"color": color, "dash": dash, "width": width}, customdata=group.locations,
                 hovertemplate="Origin %{x}<br>" + label + " %{y:.3f} " + unit(variable)
                     + "<br>%{customdata} matched locations · 48 identical hourly pairs per location"

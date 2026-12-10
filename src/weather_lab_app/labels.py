@@ -203,27 +203,8 @@ def unit(v: str) -> str:
     return VARIABLE_NAMES[v][1]
 
 
-# Joint-station experiments keep family colours and distinguish separate references by dashes.
-for _checkpoint in ("Timestral-28M", "Timestral-209M", "t0-gamma"):
-    for _setup in ("raw", "arome"):
-        for _group, _dash in (("joint", "solid"), ("separate", "dash")):
-            _id = f"{_group}/{_checkpoint}/{_setup}"
-            MODELS[_id] = (f"{_checkpoint} · {_group} stations · {'observations' if _setup == 'raw' else 'AROME inputs'}",
-                           "Direct temperature and pressure forecast; paired joint/separate station experiment, no training.")
-            _family = "t0" if _checkpoint.startswith("t0") else "timestral"
-            _colour, _, _width = model_style(f"{_family}-dev {_checkpoint} weather {'none' if _setup == 'raw' else 'archived'} joint")
-            STYLE[_id] = (_colour, _dash, _width)
-
 # Experiments shown in the app (benchmark id -> presentation). `headline` drives the overview tiles.
 EXPERIMENTS = {
-    "joint-stations-post-benchmark-2026-v1": {
-        "name": "Joint Paris–Toulouse forecasts",
-        "status": "Development research",
-        "short": "Four native channels · observed history or issued AROME · existing checkpoints",
-        "cohort": "27 October–6 December historical replay · identical paired cases",
-        "scope": "Temperature and pressure from both stations are forecast in one group; compare saved separate-station forecasts.",
-        "caveat": "Historical publication assumptions; no training or held-out claim; MPS/bf16 can vary numerically.",
-    },
     "rag-arome-error-2026-v1": {
         "name": "AROME-error RAG · verified earlier cases",
         "status": "Development research",
@@ -337,22 +318,8 @@ for _new, _old in [("rag-weather-2026-hourly-v2", "rag-weather-2026-v1"),
                    ("rag-arome-error-2026-hourly-v2", "rag-arome-error-2026-v1")]:
     EXPERIMENTS[_new] = {**EXPERIMENTS[_old], "name": EXPERIMENTS[_old]["name"] + " · hourly sliding windows"}
 
-MODEL_RELEASE_DATES = {
-    # https://mistral.ai/news/timestral/
-    "Timestral-5M": "2026-10-15",
-    "Timestral-28M": "2026-10-15",
-    "Timestral-209M": "2026-10-15",
-    # https://www.theforecastingcompany.com/blog/t0-gamma/
-    "t0-gamma": "2026-10-13",
-}
-
 EXPERIMENTS["hourly-2026-v3"] = {**EXPERIMENTS["hourly-2026-v2"],
                                 "caveat": "All available three-hourly AROME issues; incomplete windows remain unavailable."}
-EXPERIMENTS["hourly-2026-extended-view-v1"] = {
-    **EXPERIMENTS["hourly-2026-v3"],
-    "name": "2026 Benchmark · January–December saved forecasts",
-    "scope": "Original hourly Benchmark and October–December continuation through the last saved case.",
-}
 for _new, _old in [("rag-weather-2026-hourly-v3", "rag-weather-2026-hourly-v2"),
                    ("rag-arome-error-2026-hourly-v3", "rag-arome-error-2026-hourly-v2")]:
     EXPERIMENTS[_new] = {**EXPERIMENTS[_old], "name": EXPERIMENTS[_old]["name"] + " · expanded issues"}

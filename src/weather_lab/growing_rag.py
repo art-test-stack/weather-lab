@@ -11,7 +11,7 @@ import pandas as pd
 
 from weather_lab.common import ROOT, read_json, sha256_file, write_json
 from weather_lab.forecast import hourly_inputs
-from weather_lab import prospective
+from weather_lab.rag_archive import issued_forecasts, observations
 from weather_lab.rag_arome_error import ErrorIndex, make_batch, vector
 from weather_lab.rag_index import Index, METHODS, embedding, load_index
 from weather_lab.rag_store import Store
@@ -20,19 +20,19 @@ POLICY = "growing-historical-replay-v1"
 DESTINATION = ROOT / "data/evidence/growing-rag"
 
 
-def build(archive, parent_path, *, destination=None):
-    """Store only new windows; the immutable parent is referenced by its exact ID."""
+def build(obs, issued, parent_path, *, destination=None):
+    """Extend the immutable parent from versioned historical station and issued-run tables."""
     parent = load_index(Path(parent_path))
     destination = destination or Store(root=DESTINATION)
     if not destination.local_only:
         raise ValueError("growing historical indexes must be stored locally")
-    obs = prospective.observation_frame(archive, replay=True)
-    issued = prospective.forecast_frame(archive, replay=True)
     kind = parent.meta.get("kind", "weather")
     if kind not in ("weather", "arome_error"):
         raise ValueError("unsupported parent index")
     t, h, delay = (parent.meta[k] for k in ("context_hours", "horizon_hours", "observation_delay_hours"))
     variables = parent.meta["variables"]
+    obs = observations(obs, variables)
+    issued = issued_forecasts(issued)
     if parent.meta["retrieval"].get("stride_hours") != 1:
         raise ValueError("growing replay supports the saved hourly retrieval indexes only")
     indexed = set(zip(parent.windows.station, parent.windows.origin))
@@ -147,32 +147,3 @@ class GrowingIndex:
     def retrieve(self, batch, method="shape", k=5):
         implementation = ErrorIndex.retrieve if self.meta.get("kind") == "arome_error" else Index.retrieve
         return implementation(self, batch, method, k)
-
-
-def predictor(archive):
-    """Pin one immutable extension per parent for this archive, including retries."""
-    from weather_lab.prospective_collect import event
-
-    marker = archive.get("status", "growing-indexes")
-    destination = Store(root=DESTINATION)
-    parents = sorted({r["value"]["config"].get("retrieval_index") for r in prospective.catalog_records(archive)} - {None, ""})
-    paths = marker["indexes"] if marker else {}
-    indexes = {}
-    for ident in parents:
-        parent_path = Store().get("indexes", ident)
-        parent = load_index(parent_path)
-        path = destination.get("indexes", paths[ident]) if ident in paths else build(archive, parent_path, destination=destination)
-        indexes[ident] = GrowingIndex(path, parent)
-        paths[ident] = indexes[ident].ident
-        print(f"Growing {parent.meta.get('kind', 'weather')} memory: {len(parent.windows)} parent + "
-              f"{len(indexes[ident].windows) - len(parent.windows)} new windows; {path.name}", flush=True)
-    if not marker:
-        archive.put("status", "growing-indexes", {"task": "growing-indexes", "status": "ok",
-            "policy": POLICY, "indexes": paths})
-        event(archive, "retrieval-policy", "ok", policy=POLICY,
-              explanation="Same models/scaling/retrieval/scoring; historical memory grows only after full verification plus delay")
-
-    def predict(cfg, record, batch, model_id, *, replay=False):
-        return prospective.predict_config(cfg, record, batch, model_id, replay=replay,
-            growing_index=indexes.get(cfg.retrieval_index) if cfg.retrieval_method != "none" else None)
-    return predict

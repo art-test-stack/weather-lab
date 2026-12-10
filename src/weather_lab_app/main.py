@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from weather_lab_app import zerogpu, plots, forecast_state as forecast, forecast_view as view, prospective, results
+from weather_lab_app import zerogpu, plots, forecast_state as forecast, forecast_view as view, benchmark as bench, results
 
 import sys
 from pathlib import Path
@@ -164,7 +164,7 @@ def build() -> gr.Blocks:
         gr.Markdown("The tabs are:\n\n"
                     "- **Forecast:** Choose a window, a model to evaluate against raw AROME, model parameters, "
                     "feature engineering, and an output type, then run on the selected window.\n"
-                    "- **Benchmark:** Compare saved Benchmark or collected evaluation results against AROME "
+                    "- **Benchmark:** Visualize and compare saved model configurations against the AROME baseline "
                     "on forecast windows up to 48 hours.")
         if notice := fallback_notice(BOOT):
             gr.Markdown(f"**Note:** {notice}", elem_classes="note", elem_id="snapshot-fallback")
@@ -271,16 +271,8 @@ def build() -> gr.Blocks:
                             "drop-down menu, such as one below a plot.", elem_classes="benchmark-loading")
                 benchmark_suite = "hourly-2026-v3" if "hourly-2026-v3" in results.RUNS else next(
                     (s for s, r in results.RUNS.items() if not r.run.get("exploration")), DEFAULT_SUITE)
-                benchmark_source = gr.Radio([("Saved Benchmark", "saved"), ("Collected evaluation", "collected")],
-                                             value="saved", label="Results source")
-                with gr.Group() as saved_group:
-                    from weather_lab_app import studies
-                    saved_panel = studies.build(benchmark_suite, results.RUNS[benchmark_suite], demo)
-                with gr.Group(visible=False) as collected_group:
-                    collected_panel = prospective.build(benchmark_suite)
-                benchmark_source.input(
-                    lambda source: (gr.update(visible=source == "saved"), gr.update(visible=source == "collected")),
-                    benchmark_source, [saved_group, collected_group], queue=False, show_progress="hidden")
+
+                saved_panel = bench.build(benchmark_suite, results.RUNS[benchmark_suite], demo)
 
         # ---------------- wiring
         # Draft controls, in DRAFT_KEYS order. Their edits only reach `draft_feedback` (never `applied`).
@@ -324,7 +316,6 @@ def build() -> gr.Blocks:
         demo.wl = {"draft": draft_in, "applied": applied, "run": e_btn, "render": render_out, "status": status,
                    "submission": submission, "captured_request": captured_request,
                    "saved_benchmark": saved_panel,
-                   "collected_evaluation": collected_panel, "benchmark_source": benchmark_source,
                    "advanced": [resid_vars, atmos_fields, tend_lags, systems, band, err_mode, show_old]}
     return demo
 

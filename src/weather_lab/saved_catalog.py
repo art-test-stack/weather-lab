@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from weather_lab.common import read_json
+from weather_lab.forecast_config import ForecastConfig, check
 
 
 def saved_configurations(suite: str) -> dict[str, dict]:
@@ -33,3 +34,19 @@ def saved_configurations(suite: str) -> dict[str, dict]:
             record["label"] += f" · {Path(path).name}"
     return found
 
+
+
+def configuration(record):
+    """Reconstruct only an exact, version-compatible saved identity."""
+    cfg = ForecastConfig.make(record["model"], record["conditioning"],
+        {f["name"]: f["params"] for f in record["features"]},
+        calendar=record["calendar"], context_days=record["context_days"], horizon_h=record["horizon_h"],
+        targets=tuple(record["targets"]), step_hours=record["step_hours"],
+        prediction_target=record["prediction_target"], retrieval_method=record.get("retrieval_method", "none"),
+        retrieval_index=record.get("retrieval_index", ""), precision=record.get("precision", {}).get("policy", "native"))
+    if cfg.as_dict() != record:
+        raise ValueError("saved configuration/feature version no longer reproduces exactly")
+    issues = check(cfg, max_horizon_h=48)
+    if issues:
+        raise ValueError("; ".join(i.text() for i in issues))
+    return cfg

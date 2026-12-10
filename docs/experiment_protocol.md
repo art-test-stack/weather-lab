@@ -127,20 +127,20 @@ The v3 RAG configurations build one-hour sliding candidate windows. Weather anal
 
 Prepare or verify the pinned suite with `uv run weather-lab prepare-hourly-benchmark`. Extend an existing archive without redownloading observations with `uv run weather-lab rag extend-issued --archive <id>`; verified response files survive interrupted commands. A changed archive or protocol requires a new version; the pinned suite is never overwritten. Build Space content locally with `uv run weather-lab-app build-space --out <directory>`. Uploading that build or publishing matrix results is a separate explicit action. Saved Benchmark edits stay pending until Run saved comparison; support, variables and splits remain separate.
 
-## Joint-station historical experiment
+## Late-2026 historical replay
 
-`configs/joint_stations_post_benchmark_2026_v1.yaml` freezes a separate suite for the later October–December source window. It groups Paris-Orly temperature/pressure and Toulouse-Blagnac temperature/pressure into four native model channels, with one shared forecast origin. Both existing Timestral checkpoints and t0-gamma run unchanged, without training, in two setups: observed history alone, and the original archived-AROME conditioning with calendar inputs. Context, observation delay, horizon, precision and MPS batch size remain 30 days, three hours, 48 hours, bf16 and eight origins. The AROME setup requires the same issued future run at both stations. Missing counterparts or inputs are recorded as unavailable.
+The frozen `hourly-post-benchmark-2026-v1` suite records the window, source artifact, and file hashes in
+[`configs/hourly_post_benchmark_2026_v1.yaml`](../configs/hourly_post_benchmark_2026_v1.yaml) and
+[`benchmarks/specs/hourly-post-benchmark-2026-v1.yaml`](../benchmarks/specs/hourly-post-benchmark-2026-v1.yaml).
+Named AROME runs come from the Open-Meteo archive and station measurements come from Météo-France. Replay
+assumes a three-hour availability delay. The observations and saved results are retrospective.
 
-Run locally with `uv run weather-lab joint-stations --config configs/joint_stations_post_benchmark_2026_v1.yaml --out runs/joint-stations-post-benchmark-2026-v1`. The command requires MPS and cached pinned checkpoints; it cannot download weights or fall back to CPU. `--smoke` tests eight eligible origins per setup in a separate output directory. Output plans, manifests, checkpoint/input/code identities and individual predictions are saved and verified before reuse. Generated artifacts remain outside Git.
+[`configs/hourly_matrix_post_benchmark_2026_v1.yaml`](../configs/hourly_matrix_post_benchmark_2026_v1.yaml)
+selects 39 recipes from the original hourly Benchmark by saved run SHA-256. It changes only the data and
+the retrieval index IDs. The historical growing indexes keep the original parent scaling and retrieval rules.
+New windows can enter the search only after their full continuation and delay, strictly before the query
+cutoff. The frozen parent and extension IDs in the matrix remain fixed.
 
-The comparison reuses the already saved separate-station predictions from `runs/post-benchmark-2026-mps-batch8-v1`; it never reruns or changes that baseline. Four-channel outputs are decoded to the original station/physical-variable rows before the original scorer runs. All twelve model/setup/grouping combinations, AROME and persistence share the intersection of valid pairs inside the original matrix's common support. `comparisons/summary.csv` reports per-variable MAE/RMSE, and `paired_improvements.csv` reports separate MAE minus joint MAE (positive favours joint). Changing this support can change the displayed separate-station aggregate; its underlying predictions remain identical.
-
-This is exploratory historical replay with assumed publication delays, not prospective or held-out confirmation. Overlapping hourly windows are dependent. t0-gamma's MPS/bf16 repeated calls can differ slightly; small differences alone are not evidence of improved forecasting. Study artifacts remain local; hosting them requires a separate installation.
-
-### January–December saved Benchmark
-
-Benchmark shows the original January–October forecasts followed by the October–December continuation in one panel and one timeline. The derived suite `hourly-2026-extended-view-v1` pins both source artifacts and the original score and support checksums. Regenerate its manifest with `python -m weather_lab.extended_suite`. The two source manifests and prediction artifacts remain immutable.
-
-The 39 configurations with both segments use the union of the frozen matched pairs. The fixed table weights each segment's MAE by its observed pair count, separately for temperature and pressure. Selected-model plots use the ordinary Benchmark matching rules. Adding a joint-station model restricts those plots to the later dates where that model has saved predictions. The provenance table gives each segment's recorded configuration, retrieval index and checkpoint.
-
-`weather-lab-app build-space --out <directory>` includes this viewer code but excludes local study artifacts. This change does not install those artifacts on the hosted Space or publish a deployment. Release-date diagnostics and additional model families are separate future changes.
+For read-only score verification, use a separate output directory as described in [the replay guide](../PROSPECTIVE.md).
+The [historical checksum specification](https://github.com/art-test-stack/weather-lab/blob/1a12c89ccb04420c038c11c25f511eafd15d9999/benchmarks/specs/hourly-2026-extended-view-v1.yaml#L5-L11)
+records the expected score and support SHA-256 for both periods.

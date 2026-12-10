@@ -5,14 +5,31 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from weather_lab import prospective
 from weather_lab.common import read_json
 from weather_lab.forecast import hourly_inputs
 from weather_lab.growing_rag import build, GrowingIndex, POLICY
 from weather_lab.rag_arome_error import make_batch
 from weather_lab.rag_index import load_index, METHODS
 from weather_lab.rag_store import Store
-from test_rag_snapshot import parent_index, live_archive
+from rag_fixtures import parent_index, PRODUCT
+
+
+def replay_frames():
+    origin = pd.Timestamp("2026-01-03T12:00Z")
+    times = pd.date_range(origin - pd.Timedelta(hours=30), origin + pd.Timedelta(hours=2), freq="h")
+    obs = pd.DataFrame({"station": "07149", "time": times,
+                        "t": np.r_[np.full(28, 100.), np.full(5, 11.)],
+                        "pmer": np.r_[np.full(28, 500.), np.full(5, 1001.)],
+                        "observation_version": np.repeat(["history-revision", "verification"], [28, 5])})
+    runs = pd.date_range(origin - pd.Timedelta(hours=48), origin - pd.Timedelta(hours=3), freq="3h")
+    issued = pd.DataFrame([
+        {"station": "07149", "run": run, "available_at": run + pd.Timedelta(minutes=30),
+         "valid_time": run + pd.Timedelta(hours=lead), "variable": variable, "value": value,
+         "product": PRODUCT, "source_kind": "issued_run", "availability_basis": "actual_first_collection",
+         "forecast_version": str(run)}
+        for run in runs for lead in range(1, 49) for variable, value in [("t", 10.), ("pmer", 1000.)]
+    ])
+    return obs, issued
 
 
 def shifted(batch, hours):
@@ -37,9 +54,9 @@ def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, k
         parent_path = Store(root=tmp_path / "active").put("indexes", source)
     parent = load_index(parent_path)
     before = Store.verify(parent_path)
-    archive = live_archive(tmp_path, retrospective=True)
+    obs, issued = replay_frames()
     destination = Store(root=tmp_path / "growing")
-    path = build(archive, parent_path, destination=destination)
+    path = build(obs, issued, parent_path, destination=destination)
     index = GrowingIndex(path, parent)
     with pytest.raises(ValueError, match="explicit Benchmark replay"):
         load_index(path)
@@ -53,17 +70,16 @@ def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, k
     for method in METHODS:
         np.testing.assert_array_equal(index.vectors[method][:len(parent.windows)], parent.vectors[method])
     assert Store.verify(parent_path) == before
-    assert build(archive, parent_path, destination=destination).name == path.name
+    assert build(obs, issued, parent_path, destination=destination).name == path.name
     first = index.windows.iloc[len(parent.windows)]
     delay = parent.meta["observation_delay_hours"]
     decision = first.origin + pd.Timedelta(hours=delay if kind == "weather" else 0)
-    obs = prospective.observation_frame(archive, replay=True)
     case = pd.Series({"station": first.station, "origin": decision}, name="query")
     if kind == "weather":
         batch = hourly_inputs(obs, pd.DataFrame([{"case_id": case.name, **case.to_dict()}]),
             parent.meta["variables"], parent.meta["context_hours"], parent.meta["horizon_hours"] - delay, delay)
     else:
-        issued = prospective.forecast_frame(archive, decision, replay=True)
+        issued = issued[issued.available_at.le(decision) & issued.run.le(decision)]
         batch, _ = make_batch(obs, issued, case, parent.meta["variables"], parent.meta["context_hours"],
             parent.meta["horizon_hours"] - delay, delay, parent.meta["product"])
     for method in METHODS:
@@ -83,30 +99,3 @@ def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, k
     with pytest.raises(ValueError, match="parent identity"):
         GrowingIndex(path, type("WrongParent", (), {"ident": "wrong"})())
     assert read_json(path / "index.json")["source_records"]
-
-
-def test_growing_index_cannot_enter_live_or_unconditioned_inference():
-    cfg = type("Config", (), {"retrieval_method": "none"})()
-    with pytest.raises(ValueError, match="historical RAG replay"):
-        prospective.predict_config(cfg, {}, None, "model", replay=True, growing_index=object())
-    cfg.retrieval_method = "shape"
-    with pytest.raises(ValueError, match="historical RAG replay"):
-        prospective.predict_config(cfg, {}, None, "model", replay=False, growing_index=object())
-
-
-def test_cli_keeps_fixed_and_growing_attempts_separate(tmp_path):
-    from weather_lab.cli import main
-    from weather_lab.prospective_store import Archive
-
-    args = ["prospective", "infer", "--archive-root", str(tmp_path)]
-    with pytest.raises(ValueError, match="local --retrospective"):
-        main([*args, "--growing-rag"])
-    archive = Archive(tmp_path)
-    with archive.writer():
-        archive.put("predictions", "existing", {"rows": []})
-    with pytest.raises(ValueError, match="separate archive"):
-        main([*args, "--growing-rag", "--retrospective"])
-    with archive.writer():
-        archive.put("status", "growing-indexes", {"policy": POLICY, "indexes": {}})
-    with pytest.raises(ValueError, match="resume with --growing-rag"):
-        main([*args, "--retrospective"])
