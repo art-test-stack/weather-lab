@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from weather_lab_app import zerogpu
 
@@ -195,6 +196,7 @@ def _read_horizon(request, catalog, sources):
         if missing:
             message += "\n\nUnavailable artifacts (coverage is shown as gaps):\n" + "\n".join(f"- {m}" for m in missing)
         return {"draft": d, "rows": rows, "support": support, "names": names, "styles": styles,
+                "missing_artifacts": missing,
                 "frames": frames, "targets": targets, "cases": cases, "reference": reference,
                 "leaderboard": leaderboard, "annual_support": annual_support,
                 "calendar_rows": pd.concat(chronological, ignore_index=True), "releases": releases,
@@ -549,7 +551,21 @@ def build(sources, tab):
         return (gr.update(choices=choices, value=d["selected"]), gr.update(choices=origins, value=d["origin"]),
                 *feedback(d, current, busy))
 
+    def prefetch_default():
+        result, notice = read_saved({"draft": copy.deepcopy(d0), "previous": None}, catalog, sources)
+        if result is not None and not (result["missing_artifacts"] or result.get("inspection_error")):
+            return result, notice
+        return None
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="benchmark-prefetch")
+    prefetched = pool.submit(prefetch_default)
+    pool.shutdown(wait=False)
+
     def worker(captured):
+        # Await the one startup read so custom comparisons keep the existing serial execution.
+        cached = prefetched.result() if prefetched.exception() is None else None
+        if cached is not None and captured["draft"] == d0:
+            return cached
         return read_saved(captured, catalog, sources)
 
     def finish(*values):
