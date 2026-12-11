@@ -11,8 +11,10 @@ import gradio as gr
 import pandas as pd
 
 from weather_lab.evaluation.saved_results import KEYS as PAIR_KEYS
-from weather_lab.evaluation.saved_results import calendar, horizon, matched, one_forecast, release_errors, window_mae
-from weather_lab_app import benchmark_sources, plots
+from weather_lab.evaluation.saved_results import (
+    annual_temperature, calendar, horizon, matched, matrix_overview, one_forecast, release_errors, window_mae,
+)
+from weather_lab_app import benchmark_sources, plots, results
 from weather_lab_app.labels import MODEL_RELEASE_DATES, model_style, unit
 from weather_lab_app.results import station_label
 
@@ -92,6 +94,7 @@ def _read_horizon(request, catalog, sources):
         if previous and data_key(d) == data_key(previous["draft"]):
             return {**previous, "draft": d}, "Applied presentation settings to the same saved predictions."
         frames, names, styles, availability, releases = {}, {}, {}, {}, {}
+        temperature = {}
         loaded = {suite: [] for suite in sources}
         provenance, missing = [], []
         variable = d["variable"]
@@ -103,6 +106,7 @@ def _read_horizon(request, catalog, sources):
             names[key] = record["label"]
             releases[key] = MODEL_RELEASE_DATES[config["model"]]
             points, coverage, versions = [], [], set()
+            temperature_parts = []
             base = model_style("timestral-209m-mv-cal" + ("-arome-archived" if not weather_only(config) else ""))
             for suite, (path, discovery) in record["parts"].items():
                 try:
@@ -114,6 +118,8 @@ def _read_horizon(request, catalog, sources):
                 receipt = part.run
                 versions.add((receipt["adapter_version"], receipt["preprocessing_version"]))
                 points.append(part.point_predictions(part.models[-1], variable))
+                if variable != "t":
+                    temperature_parts.append(part.point_predictions(part.models[-1], "t"))
                 coverage.append(part.case_availability())
                 if not config["model"].startswith("Timestral-"):
                     base = model_style(part.models[-1])
@@ -124,16 +130,21 @@ def _read_horizon(request, catalog, sources):
             if len(versions) > 1:
                 raise ValueError(f"Adapter or preprocessing version differs for {names[key]}")
             frames[key] = pd.concat(points, ignore_index=True) if points else targets.iloc[:0].assign(point=0.)
+            if variable != "t":
+                temperature[key] = (pd.concat(temperature_parts, ignore_index=True) if temperature_parts else
+                                    targets.iloc[:0].assign(point=0.))
             availability[key] = pd.concat(coverage, ignore_index=True) if coverage else pd.DataFrame(
                 columns=["case_id", "status", "reason"])
             styles[key] = (base[0], ["solid", "dash", "dot", "dashdot"][number % 4], base[2])
             if frames[key].duplicated(PAIR_KEYS).any() or not frames[key].case_id.isin(cases.case_id).all():
                 raise ValueError(f"Saved prediction keys differ from the source cases for {names[key]}")
 
-        reference_parts = []
+        reference_parts, temperature_reference = [], []
         for suite, source in sources.items():
             try:
                 reference_parts.append(benchmark_sources.read_reference(source, loaded[suite], catalog, variable))
+                if variable != "t" and d["cohort"] == "arome":
+                    temperature_reference.append(benchmark_sources.read_reference(source, loaded[suite], catalog, "t"))
             except (OSError, RuntimeError) as exc:
                 missing.append(f"AROME / {suite}: {exc}")
         reference = (pd.concat(reference_parts, ignore_index=True) if reference_parts else
@@ -143,6 +154,12 @@ def _read_horizon(request, catalog, sources):
         common = {**frames, "arome-raw": reference} if d["cohort"] == "arome" else frames
         args = (targets, cases, variable, d["station"], d["split"])
         rows, support = matched(common, *args)
+        if variable == "t":
+            temperature = common
+        elif d["cohort"] == "arome":
+            temperature["arome-raw"] = (pd.concat(temperature_reference, ignore_index=True) if temperature_reference else
+                                        pd.DataFrame(columns=benchmark_sources.AROME_COLUMNS))
+        leaderboard, annual_support = annual_temperature(temperature, targets, cases, d["station"], d["split"])
         chronological, releases_table = [], []
         for key, frame in frames.items():
             cohort = {key: frame, "arome-raw": reference} if d["cohort"] == "arome" else {key: frame}
@@ -165,6 +182,7 @@ def _read_horizon(request, catalog, sources):
             message += "\n\nUnavailable artifacts (coverage is shown as gaps):\n" + "\n".join(f"- {m}" for m in missing)
         return {"draft": d, "rows": rows, "support": support, "names": names, "styles": styles,
                 "frames": frames, "targets": targets, "cases": cases, "reference": reference,
+                "leaderboard": leaderboard, "annual_support": annual_support,
                 "calendar_rows": pd.concat(chronological, ignore_index=True), "releases": releases,
                 "checkpoint_names": {key: catalog[key]["config"]["model"] for key in frames},
                 "release_table": releases_table, "availability": availability, "provenance": pd.DataFrame(provenance),
@@ -231,7 +249,7 @@ def support_text(applied):
 
 def render(applied, changed=True):
     if not changed or applied is None:
-        return tuple(gr.skip() for _ in range(20))
+        return tuple(gr.skip() for _ in range(23))
     d = applied["draft"]
     table = horizon(applied["rows"], cumulative=d["lead_mode"] == "through")
     fig = plots.metric_by_lead(table, "mae", d["variable"], list(applied["names"]),
@@ -243,7 +261,21 @@ def render(applied, changed=True):
     table["model"] = table.model.map(applied["names"])
     return (support_text(applied), fig, table.drop(columns=["ci95_low", "ci95_high", "n_blocks"]), exclusions,
             applied["provenance"], *render_inspection(applied), *render_calendar(applied), *render_release(applied),
-            *render_windows(applied))
+            *render_windows(applied), *render_leaderboard(applied))
+
+
+def render_leaderboard(applied):
+    table, s = applied["leaderboard"].copy(), applied["annual_support"]
+    cohort = "AROME-supported" if applied["draft"]["cohort"] == "arome" else "available saved coverage"
+    note = (f"**Temperature MAE · 2026 forecast origins (UTC) · {cohort}.** "
+            "Each matched window and lead has equal weight over leads 1–48 h. "
+            f"Matched origins: {s['origin_start']} – {s['origin_end']}; valid times: {s['valid_start']} – {s['valid_end']}. "
+            f"**{s['windows']:,} windows · {s['observed_pairs']:,} identical observed pairs** per system. "
+            "Available saved coverage only.")
+    fig = plots.comparison_bars(table, "mae", "t", "arome-raw", names=applied["names"], styles=applied["styles"])
+    table["model"] = table.model.map(applied["names"])
+    return note, fig, table.rename(columns={"model": "Configuration", "mae": "Temperature MAE (°C)",
+                                            "n": "Observed pairs", "n_cases": "Windows"}).round(4)
 
 
 def render_windows(applied):
@@ -356,7 +388,41 @@ def render_calendar(applied):
     return note, daily, monthly.round(4), hourly, detail
 
 
+def frozen_matrix(run, catalog):
+    historic = {}
+    for record in catalog.values():
+        if run.suite in record["parts"]:
+            path, discovery = record["parts"][run.suite]
+            if (path / "run.json").is_file():
+                historic[str(path)] = discovery
+    saved = results.saved_matrix(run.suite, historic)
+    if saved is None:
+        raise ValueError("No frozen all-configuration comparison is installed locally or on the mounted bucket")
+    configs = saved["provenance"]["configurations"]
+    models = [*configs, "arome-raw", "persistence"]
+    split = run.splits[-1]
+    table, support = matrix_overview(saved["scores"], saved["support"], run.cases(), models, split)
+    names = {m: m.replace("/", " · ").replace("-prediction", " prediction") for m in configs}
+    names.update({"arome-raw": "AROME · reference", "persistence": "Persistence · reference"})
+    table["model"] = table.model.map(names)
+    table = table.rename(columns={"model": "Configuration", "t_mae": "Temperature MAE (°C)",
+                                  "pmer_mae": "Pressure MAE (hPa)", "t_pairs": "Temperature pairs",
+                                  "pmer_pairs": "Pressure pairs"})
+    note = (f"**{len(configs)} saved configurations + AROME and persistence · frozen 2026 matrix · "
+            f"split `{split}` · all stations · leads 1–48 h.** "
+            "Fixed historical scores, calculated separately for each variable on pairs shared by all systems. "
+            "The same Benchmark below uses the selected configurations' available coverage through December.")
+    for variable, label in (("t", "Temperature"), ("pmer", "Pressure")):
+        s = support[variable]
+        note += (f"\n\n{label}: **{s['pairs']:,} pairs · {s['windows']:,} windows**; "
+                 f"origins {s['origin_start']} – {s['origin_end']} UTC.")
+    return note, table[["Configuration", "Temperature MAE (°C)", "Pressure MAE (hPa)",
+                        "Temperature pairs", "Pressure pairs"]]
+
+
 def build(sources, demo):
+    gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. "
+                "Change settings, then click **Run saved comparison**.")
     catalog, warnings = benchmark_sources.catalogue(sources)
     for warning in warnings:
         gr.Markdown(f"Saved catalogue entry unavailable: {warning}")
@@ -365,9 +431,20 @@ def build(sources, demo):
         return None
     cases = pd.concat([source.cases() for source in sources.values()], ignore_index=True)
     stations = next(iter(sources.values())).stations()
-    gr.Markdown(f"**{len(catalog)} saved configurations** · forecast origins "
-                f"{cases.origin.min():%Y-%m-%d} through {cases.origin.max():%Y-%m-%d} UTC. "
-                "Select configurations and run the comparison to read saved forecasts.")
+    gr.Markdown(f"{len(catalog)} saved configurations · forecast origins "
+                f"{cases.origin.min():%Y-%m-%d} through {cases.origin.max():%Y-%m-%d} UTC.")
+    if historical := sources.get(benchmark_sources.HISTORICAL):
+        gr.Markdown("### All saved matrix configurations · temperature and pressure")
+        try:
+            note, table = frozen_matrix(historical, catalog)
+            gr.Markdown(note)
+            gr.Dataframe(table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"},
+                                           na_rep="Unavailable"),
+                         label="Frozen historical matrix scores", interactive=False, elem_id="matrix-overview",
+                         datatype=["str", "number", "number", "number", "number"],
+                         max_height=500, wrap=True, show_search="filter")
+        except (ValueError, KeyError, OSError) as exc:
+            gr.Markdown(f"Frozen matrix unavailable: {exc}")
     d0 = defaults(catalog, "validation")
     d0["inspect_station"] = stations[0]["id"]
     origins = origin_choices(cases, d0["inspect_station"])
@@ -398,6 +475,9 @@ def build(sources, demo):
             button = gr.Button("Run saved comparison", variant="primary", interactive=True)
         with gr.Column(scale=3, min_width=500, elem_id="benchmark-results"):
             message = gr.Markdown()
+            gr.Markdown("### 2026 temperature leaderboard")
+            leaderboard_note, leaderboard_plot = gr.Markdown(), gr.Plot(show_label=False)
+            leaderboard_table = gr.Dataframe(interactive=False, label="Selected configurations · matched temperature pairs")
             gr.Markdown("### Error versus forecast horizon")
             scope, figure = gr.Markdown(), gr.Plot(show_label=False)
             with gr.Accordion("Matched support, saved configuration and provenance", open=False):
@@ -436,7 +516,7 @@ def build(sources, demo):
     outputs = [scope, figure, table, exclusions, provenance, inspection_note, inspection_plot, inspection_table,
                calendar_note, daily_plot, monthly_table, hourly_plot, calendar_table,
                release_note, release_table, window_note, window_plot, window_table,
-               signed_gain_plot, absolute_gain_plot]
+               signed_gain_plot, absolute_gain_plot, leaderboard_note, leaderboard_plot, leaderboard_table]
 
     def edit(*values):
         *vals, current, busy = values
