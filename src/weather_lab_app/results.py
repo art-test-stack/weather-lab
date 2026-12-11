@@ -215,20 +215,21 @@ def evidence_anchor(suite: str) -> Run | None:
     cache = ROOT / "data/cache/benchmark-evidence" / EVIDENCE_RELEASE
     entries = {Path(item["path"]).name: item for item in record["outputs"]}
     manifest_path = _bucket_file(entries["manifest.json"], cache, mounts)
-    availability_path = _bucket_file(entries["case_availability.csv"], cache, mounts)
+    receipt = read_json(_bucket_file(entries["run.json"], cache, mounts))
+    target_path = _bucket_file(entries["targets.parquet"], cache, mounts)
     run_path = record["path"]
-    for name, source in (("manifest.json", manifest_path), ("case_availability.csv", availability_path)):
+    for name, source in (("manifest.json", manifest_path), ("targets.parquet", target_path)):
         target = run_path / name
         if not (target.is_symlink() and target.resolve() == source.resolve()):
             target.unlink(missing_ok=True)
             target.symlink_to(source)
     manifest = read_json(manifest_path)
     splits = sorted({case["split"] for case in manifest["cases"]})
-    return Run(suite, run_path, "published saved results",
-               {"run_id": record["summary"]["run_id"], "label": "Published development results",
-                "source_suite": suite, "systems": [], "forecast_config": record["config"],
-                "source_sha256": {"manifest.json": entries["manifest.json"]["sha256"],
-                                  "targets.parquet": entries["targets.parquet"]["sha256"]}},
+    if (receipt["source_suite"] != suite or receipt["forecast_config"] != record["config"]
+            or receipt["source_sha256"]["manifest.json"] != manifest["source_manifest_sha256"]
+            or receipt["files_sha256"]["targets.parquet"] != entries["targets.parquet"]["sha256"]):
+        raise ValueError(f"Published suite anchor differs from its receipt: {suite}")
+    return Run(suite, run_path, "published saved results", receipt,
                manifest, {"metrics_point": pd.DataFrame({"split": splits})})
 
 

@@ -323,3 +323,8 @@ EXPERIMENTS["hourly-2026-v3"] = {**EXPERIMENTS["hourly-2026-v2"],
 for _new, _old in [("rag-weather-2026-hourly-v3", "rag-weather-2026-hourly-v2"),
                    ("rag-arome-error-2026-hourly-v3", "rag-arome-error-2026-hourly-v2")]:
     EXPERIMENTS[_new] = {**EXPERIMENTS[_old], "name": EXPERIMENTS[_old]["name"] + " · expanded issues"}
+MODEL_RELEASE_DATES = {
+    "t0-gamma": "2026-10-13",
+    "Timestral-28M": "2026-10-15",
+    "Timestral-209M": "2026-10-15",
+}

@@ -25,6 +25,17 @@ def annual_temperature(predictions, targets, cases, station="ALL", split=None, y
     return table.sort_values("mae", kind="stable", na_position="last").reset_index(), support
 
 
+def release_errors(rows, date):
+    """Reduce matched saved errors, splitting by UTC forecast origin."""
+    boundary = pd.Timestamp(date, tz="UTC")
+    before = pd.to_datetime(rows.origin, utc=True).lt(boundary)
+    stats = []
+    for selected in (rows[before], rows[~before]):
+        error = selected.err
+        stats.append((error.abs().mean(), np.sqrt(error.pow(2).mean()), len(error)))
+    return (*[s[0] for s in stats], *[s[1] for s in stats], *[s[2] for s in stats])
+
+
 def matrix_overview(scores, support, cases, models, split):
     """Read frozen all-station, all-lead MAEs; keep each variable's common support separate."""
     if support.duplicated(KEYS).any() or not support.lead_h.between(1, 48).all():

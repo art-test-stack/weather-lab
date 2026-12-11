@@ -4,17 +4,16 @@ from __future__ import annotations
 import copy
 import json
 import threading
-from pathlib import Path
 
 from weather_lab_app import zerogpu
 
 import gradio as gr
 import pandas as pd
 
-from weather_lab.common import sha256_file
-from weather_lab.evaluation.saved_results import annual_temperature, calendar, horizon, matched, matrix_overview, one_forecast, window_mae
-from weather_lab_app import plots, results
-from weather_lab_app.labels import model_style
+from weather_lab.evaluation.saved_results import KEYS as PAIR_KEYS
+from weather_lab.evaluation.saved_results import calendar, horizon, matched, one_forecast, release_errors, window_mae
+from weather_lab_app import benchmark_sources, plots
+from weather_lab_app.labels import MODEL_RELEASE_DATES, model_style, unit
 from weather_lab_app.results import station_label
 
 KEYS = ("cohort", "model", "target", "conditioning", "features", "rag", "selected",
@@ -38,8 +37,6 @@ def matching(catalog, d):
     for path, record in catalog.items():
         c = record["config"]
         feature_keys = [f["name"] for f in c["features"]] + (["calendar"] if c["calendar"] else [])
-        if d["cohort"] == "weather" and not weather_only(c):
-            continue
         if any(d[key] != "ALL" and d[key] != value for key, value in (
             ("model", c["model"]), ("target", c["prediction_target"]), ("conditioning", c["conditioning"]),
             ("rag", c.get("retrieval_method", "none")))):
@@ -57,14 +54,8 @@ def defaults(catalog, split):
               "Timestral-209M/residual-prediction", "t0-gamma/residual-prediction"]
     selected = [next(p for p, r in catalog.items() if r["summary"].get("configuration_id") == name)
                 for name in wanted if any(r["summary"].get("configuration_id") == name for r in catalog.values())]
-    if not selected:
-        from weather_lab.evaluation.catalog import EVIDENCE_SUITES
-
-        published = any(record["summary"].get("source_suite") in EVIDENCE_SUITES for record in catalog.values())
-        selected = ([p for p, record in catalog.items() if not weather_only(record["config"])][:4]
-                    if published else list(catalog)[:4])
-    return dict(cohort="arome", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
-                selected=selected, variable="t", station="ALL", split=split,
+    return dict(cohort="available", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
+                selected=selected or list(catalog)[:4], variable="t", station="ALL", split=split,
                 lead_mode="at", spread=True, inspect_station="07149", origin="",
                 calendar_clock="valid_time", calendar_lead="all", calendar_spread=False)
 
@@ -91,139 +82,124 @@ def data_key(d):
     return tuple(d["selected"]), d["cohort"], d["variable"], d["station"], d["split"]
 
 
-def _source(run):
-    hashes = run.run["source_sha256"]
-    return run.run["source_suite"], hashes["manifest.json"], hashes["targets.parquet"]
-
-
-def _read_horizon(request, catalog):
-    """Explicit saved-only worker. Presentation-only Runs reuse the applied row losses."""
+def _read_horizon(request, catalog, sources):
+    """Resolve and score the chosen verified saved parts on a shared case grid."""
     d, previous = request["draft"], request["previous"]
     try:
         allowed = {p for _, p in matching(catalog, d)}
         if not d["selected"] or not set(d["selected"]) <= allowed:
-            raise ValueError("Select configurations present in this saved cohort and filter selection")
+            raise ValueError("Select configurations present in the current filters")
         if previous and data_key(d) == data_key(previous["draft"]):
             return {**previous, "draft": d}, "Applied presentation settings to the same saved predictions."
-        runs, frames, names, styles, provenance = [], {}, {}, {}, []
-        for number, path in enumerate(d["selected"]):
-            record = catalog[path]
-            run = results.verified_run(Path(path))
-            if run.run["forecast_config"] != record["config"]:
-                raise ValueError("Saved discovery configuration differs from run provenance")
-            if run.run["source_suite"] != record["summary"]["source_suite"]:
-                raise ValueError("Saved discovery suite differs from run provenance")
-            digest = record["summary"].get("run_json_sha256")
-            if digest and sha256_file(Path(path) / "run.json") != digest:
-                raise ValueError("Saved discovery run checksum differs")
-            if runs and _source(run) != _source(runs[0]):
-                raise ValueError("Saved configurations belong to different suites or source case/target sets")
-            runs.append(run)
-            frames[path] = run.point_predictions(run.models[-1], d["variable"])
-            names[path] = record["label"]
-            base = model_style(run.models[-1])
-            if record["config"]["model"].startswith("Timestral-"):
-                base = model_style("timestral-209m-mv-cal" + ("-arome-archived" if not weather_only(record["config"]) else ""))
-            styles[path] = (base[0], ["solid", "dash", "dot", "dashdot"][number % 4], base[2])
-            counts = sorted({info["n_cases"] for info in run.run.get("case_info", {}).values() if "n_cases" in info})
-            provenance.append({"Configuration": record["label"], "Run": run.run["run_id"],
-                               "Checkpoint revision": run.run["checkpoint"]["revision"],
-                               "Windows per model call (recorded)": str(counts) if counts else "not recorded",
-                               "Saved configuration": json.dumps(record["config"], sort_keys=True),
-                               "Run SHA-256": sha256_file(Path(path) / "run.json")})
-        source, reference = runs[0], None
-        if d["cohort"] == "arome":
-            reference = next((r for r in runs if "arome-raw" in r.models), None)
-            if reference is None:
-                refpath = next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
-                if refpath is None:
-                    raise ValueError("Saved AROME reference is unavailable; select broader weather-only coverage")
-                reference = results.verified_run(Path(refpath))
-            if _source(reference) != _source(source):
-                raise ValueError("AROME reference belongs to a different source case/target set")
-            frames["arome-raw"] = reference.point_predictions("arome-raw", d["variable"])
-            names["arome-raw"] = "AROME · fixed issued run"
-            styles["arome-raw"] = model_style("arome-raw")
-        targets, cases = source.targets(), source.cases()
-        rows, support = matched(frames, targets, cases, d["variable"], d["station"], d["split"])
-        temperature = frames if d["variable"] == "t" else {
-            path: run.point_predictions(run.models[-1], "t") for path, run in zip(d["selected"], runs)}
-        if d["variable"] != "t" and reference is not None:
-            temperature["arome-raw"] = reference.point_predictions("arome-raw", "t")
-        leaderboard, annual_support = annual_temperature(temperature, targets, cases, d["station"], d["split"])
-        window_result = read_windows(reference, source, catalog, d, frames, targets, cases)
+        frames, names, styles, availability, releases = {}, {}, {}, {}, {}
+        loaded = {suite: [] for suite in sources}
+        provenance, missing = [], []
+        variable = d["variable"]
+        cases = pd.concat([source.cases() for source in sources.values()], ignore_index=True)
+        targets = pd.concat([source.targets() for source in sources.values()], ignore_index=True)
+        for number, key in enumerate(d["selected"]):
+            record = catalog[key]
+            config = record["config"]
+            names[key] = record["label"]
+            releases[key] = MODEL_RELEASE_DATES[config["model"]]
+            points, coverage, versions = [], [], set()
+            base = model_style("timestral-209m-mv-cal" + ("-arome-archived" if not weather_only(config) else ""))
+            for suite, (path, discovery) in record["parts"].items():
+                try:
+                    part = benchmark_sources.verify_part(sources[suite], path, discovery)
+                except (OSError, RuntimeError) as exc:
+                    missing.append(f"{record['label']} / {suite}: {exc}")
+                    continue
+                loaded[suite].append(part)
+                receipt = part.run
+                versions.add((receipt["adapter_version"], receipt["preprocessing_version"]))
+                points.append(part.point_predictions(part.models[-1], variable))
+                coverage.append(part.case_availability())
+                if not config["model"].startswith("Timestral-"):
+                    base = model_style(part.models[-1])
+                provenance.append({"Configuration": names[key], "Source suite": suite, "Run": receipt["run_id"],
+                                   "Checkpoint revision": receipt["checkpoint"]["revision"],
+                                   "Recorded configuration": json.dumps(receipt["forecast_config"], sort_keys=True),
+                                   "Run SHA-256": discovery["summary"]["run_json_sha256"]})
+            if len(versions) > 1:
+                raise ValueError(f"Adapter or preprocessing version differs for {names[key]}")
+            frames[key] = pd.concat(points, ignore_index=True) if points else targets.iloc[:0].assign(point=0.)
+            availability[key] = pd.concat(coverage, ignore_index=True) if coverage else pd.DataFrame(
+                columns=["case_id", "status", "reason"])
+            styles[key] = (base[0], ["solid", "dash", "dot", "dashdot"][number % 4], base[2])
+            if frames[key].duplicated(PAIR_KEYS).any() or not frames[key].case_id.isin(cases.case_id).all():
+                raise ValueError(f"Saved prediction keys differ from the source cases for {names[key]}")
+
+        reference_parts = []
+        for suite, source in sources.items():
+            try:
+                reference_parts.append(benchmark_sources.read_reference(source, loaded[suite], catalog, variable))
+            except (OSError, RuntimeError) as exc:
+                missing.append(f"AROME / {suite}: {exc}")
+        reference = (pd.concat(reference_parts, ignore_index=True) if reference_parts else
+                     pd.DataFrame(columns=benchmark_sources.AROME_COLUMNS))
+        names["arome-raw"] = "AROME · fixed issued run"
+        styles["arome-raw"] = model_style("arome-raw")
+        common = {**frames, "arome-raw": reference} if d["cohort"] == "arome" else frames
+        args = (targets, cases, variable, d["station"], d["split"])
+        rows, support = matched(common, *args)
+        chronological, releases_table = [], []
+        for key, frame in frames.items():
+            cohort = {key: frame, "arome-raw": reference} if d["cohort"] == "arome" else {key: frame}
+            pair_rows, _ = matched(cohort, *args)
+            selected = pair_rows[pair_rows.model.eq(key)]
+            chronological.append(selected)
+            releases_table.append((names[key], releases[key], *release_errors(selected, releases[key])))
+            if d["cohort"] == "arome":
+                selected_ref = pair_rows[pair_rows.model.eq("arome-raw")]
+                releases_table.append((f"AROME raw paired with {names[key]}", releases[key],
+                                       *release_errors(selected_ref, releases[key])))
+        raw_rows, _ = matched({"arome-raw": reference}, *args)
+        chronological.append(raw_rows)
+        windows, window_support = [], {}
+        for key, frame in {**frames, "arome-raw": reference}.items():
+            table, window_support[key] = window_mae(frame, *args)
+            windows.append(table.assign(model=key))
+        message = "Loaded saved forecasts and observations."
+        if missing:
+            message += "\n\nUnavailable artifacts (coverage is shown as gaps):\n" + "\n".join(f"- {m}" for m in missing)
         return {"draft": d, "rows": rows, "support": support, "names": names, "styles": styles,
-                "leaderboard": leaderboard, "annual_support": annual_support,
-                "window_errors": window_result,
-                "frames": frames, "targets": targets, "cases": cases,
-                "reference_path": reference.path if reference else None,
-                "provenance": pd.DataFrame(provenance)}, "Read saved predictions and targets; no inference or frozen-score writes."
+                "frames": frames, "targets": targets, "cases": cases, "reference": reference,
+                "calendar_rows": pd.concat(chronological, ignore_index=True), "releases": releases,
+                "checkpoint_names": {key: catalog[key]["config"]["model"] for key in frames},
+                "release_table": releases_table, "availability": availability, "provenance": pd.DataFrame(provenance),
+                "window_errors": {"table": pd.concat(windows, ignore_index=True), "support": window_support,
+                    "corrected": [p for p in d["selected"] if catalog[p]["config"]["prediction_target"] == "arome_error"]},
+                }, message
     except Exception as exc:
         return None, f"Saved comparison unavailable: {type(exc).__name__}: {exc}. Displayed results are unchanged."
 
 
-def read_windows(reference, source, catalog, d, frames, targets, cases):
-    """Read each selected system's complete windows without intersecting their coverage."""
-    predictions = dict(frames)
-    try:
-        if reference is None:
-            path = next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
-            if path is None:
-                raise ValueError("No saved AROME reference is installed")
-            reference = results.verified_run(Path(path))
-        if _source(reference) != _source(source):
-            raise ValueError("Saved AROME reference belongs to different source cases/targets")
-        if "arome-raw" not in predictions:
-            predictions["arome-raw"] = reference.point_predictions("arome-raw", d["variable"])
-        reference_note = f"AROME reference: `{reference.run['run_id']}`; fixed saved issued runs, no later forecast updates."
-    except Exception as exc:
-        reference_note = f"AROME reference unavailable: {type(exc).__name__}: {exc}."
-    try:
-        tables, support = [], {}
-        for model, points in predictions.items():
-            table, support[model] = window_mae(points, targets, cases, d["variable"], d["station"], d["split"])
-            tables.append(table.assign(model=model))
-        return {"table": pd.concat(tables, ignore_index=True), "support": support, "reference_note": reference_note,
-                "corrected": [p for p in d["selected"] if catalog[p]["config"]["prediction_target"] == "arome_error"]}
-    except Exception as exc:
-        return {"error": f"Forecast window diagnostic unavailable: {type(exc).__name__}: {exc}"}
-
-
-def read_saved(request, catalog):
-    result, message = _read_horizon(request, catalog)
+def read_saved(request, catalog, sources):
+    result, message = _read_horizon(request, catalog, sources)
     if result is None or not result["draft"]["origin"]:
         return result, message
-    d, previous = result["draft"], request["previous"]
-    if (previous and data_key(d) == data_key(previous["draft"])
-            and d["origin"] == previous["draft"]["origin"]
-            and d["inspect_station"] == previous["draft"]["inspect_station"]):
-        return result, message
+    d = result["draft"]
     try:
         case = result["cases"].set_index("case_id").loc[d["origin"]]
         if case.station != d["inspect_station"]:
             raise ValueError("Forecast origin does not belong to the selected inspector station")
-        refpath = result["reference_path"] or next((p for p, r in catalog.items() if not weather_only(r["config"])), None)
-        reference = None
-        if refpath:
-            ref = results.verified_run(Path(refpath))
-            if _source(ref) != _source(results.load_run(Path(d["selected"][0]))):
-                raise ValueError("Inspector AROME reference belongs to different source cases/targets")
-            reference = ref.issued_reference(d["origin"], d["variable"])
-        inspection = one_forecast(result["frames"], result["targets"], result["cases"],
-                                  d["origin"], d["variable"], reference)
+        reference = result["reference"]
+        frames = result["frames"]
+        if d["cohort"] == "arome":
+            frames = {**frames, "arome-raw": reference}
+        result["inspection"] = one_forecast(frames, result["targets"], result["cases"], d["origin"],
+                                             d["variable"], reference if not reference.empty else None)
         availability = []
-        for path in d["selected"]:
-            saved = results.load_run(Path(path)).case_availability()
-            saved = saved[saved.case_id.eq(d["origin"])]
-            availability.append({"Configuration": result["names"][path],
-                                 "Status": saved.status.iloc[0] if len(saved) else "not recorded",
-                                 "Reason": saved.reason.iloc[0] if len(saved) else "No saved case availability record"})
-        result["inspection"] = inspection
+        for key, frame in result["availability"].items():
+            saved = frame[frame.case_id.eq(d["origin"])]
+            availability.append({"Configuration": result["names"][key],
+                                 "Status": saved.status.iloc[0] if len(saved) else "unavailable",
+                                 "Reason": saved.reason.iloc[0] if len(saved) else "No saved forecast for this origin"})
         result["case_availability"] = pd.DataFrame(availability)
-        result["inspection_error"] = ""
     except (ValueError, KeyError) as exc:
         result["inspection"] = None
-        result["inspection_error"] = f"Forecast inspector unavailable: {exc}"
+        result["inspection_error"] = f"Saved forecast unavailable: {exc}"
     return result, message
 
 
@@ -238,7 +214,7 @@ def apply(result, *values):
 
 def support_text(applied):
     s, d = applied["support"], applied["draft"]
-    cohort = "AROME-supported coverage (AROME required on every matched pair)" if d["cohort"] == "arome" else "Broader weather-only coverage (separate comparison)"
+    cohort = "AROME-supported coverage (AROME required on every matched pair)" if d["cohort"] == "arome" else "Available saved coverage"
     return (f"**{cohort} · {'Temperature (°C)' if d['variable'] == 't' else 'Pressure (hPa)'}**\n\n"
             f"Eligible origins: {s['candidate_origin_start']} – {s['candidate_origin_end']}. "
             f"Matched origins: {s['origin_start']} – {s['origin_end']}; target valid times: {s['valid_start']} – {s['valid_end']} (UTC). "
@@ -255,7 +231,7 @@ def support_text(applied):
 
 def render(applied, changed=True):
     if not changed or applied is None:
-        return tuple(gr.skip() for _ in range(21))
+        return tuple(gr.skip() for _ in range(20))
     d = applied["draft"]
     table = horizon(applied["rows"], cumulative=d["lead_mode"] == "through")
     fig = plots.metric_by_lead(table, "mae", d["variable"], list(applied["names"]),
@@ -266,7 +242,7 @@ def render(applied, changed=True):
     exclusions["model"] = exclusions.model.map(applied["names"])
     table["model"] = table.model.map(applied["names"])
     return (support_text(applied), fig, table.drop(columns=["ci95_low", "ci95_high", "n_blocks"]), exclusions,
-            applied["provenance"], *render_inspection(applied), *render_calendar(applied), *render_leaderboard(applied),
+            applied["provenance"], *render_inspection(applied), *render_calendar(applied), *render_release(applied),
             *render_windows(applied))
 
 
@@ -290,36 +266,33 @@ def render_windows(applied):
             f"Stations: {', '.join(station_label(st) for st in complete.station.unique()) or 'none'}. "
             "Each system uses its own observed support and the applied station, split and variable; "
             "calendar lead/grouping controls do not restrict it. Coverage can differ between systems; this plot is not a ranking. "
-            "Lines connect consecutive complete saved windows, including across missing origins; "
-            "connecting segments do not represent scores at missing origins. "
+            "Missing windows appear as gaps. "
             "Incomplete windows remain in the table with available-pair counts. "
             "Overlapping windows are dependent; no confidence intervals. "
-            f"{saved['reference_note']}\n\n{counts}")
+            f"\n\n{counts}")
     fig = plots.forecast_windows(table, applied["draft"]["variable"], names=names, styles=applied["styles"])
     gains = plots.correction_gains(table, saved["corrected"], applied["draft"]["variable"],
                                   names=names, styles=applied["styles"])
+    for chart in (fig, *gains):
+        plots.mark_model_releases(chart, applied["releases"], applied["checkpoint_names"])
     table["model"] = table.model.map(names)
     detail = table.rename(columns={"model": "Configuration", "case_id": "Saved window", "station": "Station", "origin": "Origin (UTC)",
                                    "mae": "48-hour MAE", "n": "Available pairs / 48", "complete": "Complete"})
     return note, fig, detail, *gains
 
 
-def render_leaderboard(applied):
-    table, s = applied["leaderboard"].copy(), applied["annual_support"]
-    cohort = "AROME-supported" if applied["draft"]["cohort"] == "arome" else "broader weather-only"
-    note = (f"**Temperature MAE · 2026 forecast origins (UTC) · {cohort}.** "
-            "Selected configurations, equal weight per matched (window, lead) pair over leads 1–48 h. "
-            f"Matched origins: {s['origin_start']} – {s['origin_end']}; valid times: {s['valid_start']} – {s['valid_end']}. "
-            f"Stations: {', '.join(station_label(st) for st in s['stations']) or 'none'}. "
-            f"**{s['windows']:,} windows · {s['observed_pairs']:,} identical observed pairs** per system. "
-            f"{s['excluded_pairs']:,} excluded / {s['candidate_pairs']:,} candidate pairs "
-            f"({s['missing_target_pairs']:,} missing targets). "
-            "Available saved coverage only; this is not a complete-year or held-out validation score.")
-    fig = plots.comparison_bars(table, "mae", "t", "arome-raw", names=applied["names"], styles=applied["styles"])
-    table["model"] = table.model.map(applied["names"])
-    table = table.rename(columns={"model": "Configuration", "mae": "Temperature MAE (°C)",
-                                  "n": "Observed pairs", "n_cases": "Windows"})
-    return note, fig, table.round(4)
+def render_release(applied):
+    variable = applied["draft"]["variable"]
+    units = unit(variable)
+    columns = ["Configuration", "Model release date", f"MAE before release ({units})",
+               f"MAE after release ({units})", f"RMSE before release ({units})", f"RMSE after release ({units})",
+               "Observed pairs before release", "Observed pairs after release"]
+    cohort = ("Each model and its AROME row use exactly the same observed pairs." if applied["draft"]["cohort"] == "arome"
+              else "Each configuration uses its own available observed pairs.")
+    note = (f"{cohort} Before means a UTC forecast origin earlier than the public release day. "
+            "After includes the release day. These public dates do not establish training-data cutoffs. "
+            "An empty bucket has zero pairs and no score.")
+    return note, pd.DataFrame(applied["release_table"], columns=columns).round(4)
 
 
 def render_inspection(applied):
@@ -340,8 +313,8 @@ def render_inspection(applied):
             + f"Signed errors (forecast − observation) use {support['observed_pairs']} identical observed pairs. "
             "Upper curves retain available forecasts and gaps; no confidence or forecast bands are drawn. "
             "AROME is a single saved issue, never updated after the origin. Archive release/revision timestamps are unavailable; availability assumes a 3-hour delay.")
-    if applied["draft"]["cohort"] == "weather":
-        note += " AROME is context only in this broader weather-only inspector; its errors are not included."
+    if applied["draft"]["cohort"] == "available":
+        note += " AROME appears for reference. Errors shown use the selected configurations."
     table = curves.merge(obs.rename(columns={"time": "valid_time"}), on="valid_time", how="left")
     table = table.merge(errors[["model", "lead_h", "err"]], on=["model", "lead_h"], how="left")
     table["model"] = table.model.map(names)
@@ -363,24 +336,16 @@ def render_calendar(applied):
     if d["calendar_clock"] == "valid_time":
         start += pd.Timedelta(hours=lead or 1)
         end += pd.Timedelta(hours=lead or 48)
-    tables = calendar(applied["rows"], d["calendar_clock"], lead, start, end)
-    audit = pd.DataFrame(support["lead_support"])
-    if lead is not None:
-        audit = audit[audit.lead_h.eq(lead)]
-    expected, observed, pairs = (int(audit[c].sum()) for c in ("candidate_pairs", "observed_target_pairs", "matched_pairs"))
-    sel = applied["rows"] if lead is None else applied["rows"][applied["rows"].lead_h.eq(lead)]
+    tables = calendar(applied["calendar_rows"], d["calendar_clock"], lead, start, end)
     clock = "target valid time" if d["calendar_clock"] == "valid_time" else "forecast origin"
+    coverage = ("Model curves use observed pairs shared with AROME; the raw AROME curve shows its available pairs."
+                if d["cohort"] == "arome" else "Each curve uses its own available observed pairs.")
     note = (f"**Calendar grouped by {clock} in UTC · {'all leads 1–48 h' if lead is None else f'lead {lead} h only'}.** "
-            f"{sel.case_id.nunique():,} windows · {pairs:,} matched observed pairs; {expected - pairs:,} excluded pairs, "
-            f"including {expected - observed:,} missing targets and {observed - pairs:,} observed pairs without every selected prediction. "
-            f"Matched {clock}: {sel[d['calendar_clock']].min()} – {sel[d['calendar_clock']].max()}. "
-            "Stations and coverage cohort are those shown above.\n\n"
-            "Daily MAE, monthly MAE and the hour-of-day profile each give every matched (window, lead) pair equal weight within the bucket. "
-            "Monthly MAE is computed from pairs, not from daily means. With all 48 leads, windows with more observed pairs receive more weight. "
-            "Spread in each bucket is ±1 population SD of those same absolute errors (ddof=0); monthly SD appears in the table. "
-            "These are descriptive spreads, not confidence intervals; overlapping windows are dependent. Empty buckets remain gaps.")
+            f"{coverage} The matched horizon table above shows the support common to every selected system. "
+            "Daily and monthly MAE give each observed pair equal weight. Missing dates appear as gaps.")
     daily = plots.calendar_errors(tables["day"], d["variable"], "day", d["calendar_clock"],
                                    d["calendar_spread"], applied["names"], applied["styles"])
+    plots.mark_model_releases(daily, applied["releases"], applied["checkpoint_names"])
     hourly = plots.calendar_errors(tables["hour"], d["variable"], "hour", d["calendar_clock"],
                                     True, applied["names"], applied["styles"])
     for table in tables.values():
@@ -391,93 +356,28 @@ def render_calendar(applied):
     return note, daily, monthly.round(4), hourly, detail
 
 
-def overview(suite, catalog, run):
-    """Prepare the fixed matrix selector from verified frozen aggregates, once at build time."""
-    saved = results.saved_matrix(suite, catalog)
-    if saved is None:
-        raise ValueError("No frozen all-configuration comparison is installed locally or on the mounted bucket")
-    configurations = saved["provenance"]["configurations"]
-    models = [*configurations, "arome-raw", "persistence"]
-    cases = run.cases()
-    table, support = matrix_overview(saved["scores"], saved["support"], cases, models, run.splits[-1])
-    scheduled = cases[cases.split.eq(run.splits[-1])]
-    names = {m: m.replace("/", " · ").replace("-prediction", " prediction") for m in configurations}
-    names.update({"arome-raw": "AROME · reference", "persistence": "Persistence · reference"})
-    table["model"] = table.model.map(names)
-    table = table.rename(columns={"model": "Configuration", "t_mae": "Temperature MAE (°C)",
-                                  "pmer_mae": "Pressure MAE (hPa)", "t_pairs": "Temperature pairs", "pmer_pairs": "Pressure pairs"})
-    table = table[["Configuration", "Temperature MAE (°C)", "Pressure MAE (hPa)", "Temperature pairs", "Pressure pairs"]]
-    routes = {names[m]: path for m, path in saved["paths"].items()}
-    note = (f"**{len(configurations)} saved configurations + AROME and persistence · frozen 2026 matrix · "
-            f"split `{run.splits[-1]}` · all stations · leads 1–48 h.** "
-            "Temperature and pressure are separate comparisons, each on identical observed pairs across every matrix system. "
-            "These fixed scores do not change with the plot filters. Selected-subset plots below may have broader support.\n\n")
-    for variable, label in (("t", "Temperature"), ("pmer", "Pressure")):
-        s = support[variable]
-        note += (f"{label}: **{s['pairs']:,} pairs · {s['windows']:,} windows**; "
-                 f"origins {s['origin_start']} – {s['origin_end']}; valid times {s['valid_start']} – {s['valid_end']} UTC; "
-                 f"stations {', '.join(station_label(st) for st in s['stations'])}; "
-                 f"{len(scheduled) * 48 - s['pairs']:,} scheduled pairs outside frozen common support.\n\n")
-    note += ("Click a configuration row to add/remove it from the pending plot selection, then **Run saved comparison**. "
-             "AROME is required in the AROME-supported cohort; persistence is a table-only reference. "
-             "Older standalone replays remain in the sidebar selector. Development replay; overlapping windows are dependent, no held-out validation claim.")
-    return {"table": table, "routes": routes, "note": note}
-
-
-def overview_selection(matrix, d):
-    if matrix is None:
-        return gr.skip()
-    table = matrix["table"].copy()
-    table.insert(0, "Plot", table.Configuration.map(matrix["routes"]).isin(d["selected"]))
-    return table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"}, na_rep="Unavailable")
-
-
-def build(suite, run, demo, *, autoload=True):
-    catalog = results.saved_configurations(suite)
-    from weather_lab.evaluation.catalog import EVIDENCE_SUITES
-
-    published_evidence = suite in EVIDENCE_SUITES
-    gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. Change settings, then click **Run saved comparison**.")
+def build(sources, demo):
+    catalog, warnings = benchmark_sources.catalogue(sources)
+    for warning in warnings:
+        gr.Markdown(f"Saved catalogue entry unavailable: {warning}")
     if not catalog:
-        gr.Markdown("No saved hourly 48-hour configurations found locally or on the mounted bucket. "
-                    "After explicitly publishing or installing results, restart the app to discover them. "
-                    "This panel never runs inference; it reads saved predictions only after a comparison is run.")
+        gr.Markdown("No compatible saved 2026 configurations found.")
         return None
-    d0 = defaults(catalog, run.splits[-1])
-    cases = run.cases()
-    d0["inspect_station"] = run.stations()[0]["id"]
+    cases = pd.concat([source.cases() for source in sources.values()], ignore_index=True)
+    stations = next(iter(sources.values())).stations()
+    gr.Markdown(f"**{len(catalog)} saved configurations** · forecast origins "
+                f"{cases.origin.min():%Y-%m-%d} through {cases.origin.max():%Y-%m-%d} UTC. "
+                "Select configurations and run the comparison to read saved forecasts.")
+    d0 = defaults(catalog, "validation")
+    d0["inspect_station"] = stations[0]["id"]
     origins = origin_choices(cases, d0["inspect_station"])
     d0["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
-    availability = run.case_availability()
-    if {"arome_48h_available", "verified_targets"} <= set(availability):
-        available = set(availability.loc[availability.arome_48h_available & availability.verified_targets.ge(96), "case_id"])
-        supported = [value for _, value in origins if value in available]
-        if supported:
-            d0["origin"] = supported[-1]
-    if published_evidence:
-        gr.Markdown(f"### {len(catalog)} published configurations · development results\n"
-                    "No frozen all-configuration score matrix is published for this suite. "
-                    "Select saved configurations below; MAE and RMSE are recomputed from their saved forecasts "
-                    "and observations on the displayed matched support.")
-        matrix = None
-    else:
-        gr.Markdown("### All saved matrix configurations · temperature and pressure")
-        try:
-            matrix = overview(suite, catalog, run)
-            gr.Markdown(matrix["note"])
-        except Exception as exc:
-            matrix = None
-            gr.Markdown(f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below.")
-    matrix_table = gr.Dataframe(overview_selection(matrix, d0) if matrix else pd.DataFrame(), interactive=False,
-        visible=matrix is not None, label="Click rows to choose configurations for the plots below",
-        elem_id=f"matrix-selector-{suite}",
-        datatype=["bool", "str", "number", "number", "number", "number"], max_height=500, wrap=True, show_search="filter")
-    status = gr.Markdown("Run a saved comparison to load this period." if not autoload else "")
-    applied, guard = gr.State(None), gr.State({"busy": autoload})
+    status = gr.Markdown("Run a saved comparison to load the results.")
+    applied, guard = gr.State(None), gr.State({"busy": False})
     request, pending, changed = gr.State(None), gr.State(None), gr.State(True)
     with gr.Row(equal_height=False):
-        with gr.Column(scale=1, min_width=290, elem_id=f"benchmark-config-{suite}"):
-            cohort = gr.Radio([("AROME-supported", "arome"), ("Broader weather-only", "weather")], value=d0["cohort"], label="Coverage cohort")
+        with gr.Column(scale=1, min_width=290, elem_id="benchmark-config"):
+            cohort = gr.Radio([("Available saved coverage", "available"), ("Pair with issued AROME", "arome")], value=d0["cohort"], label="Coverage cohort")
             variable = gr.Radio([("Temperature · °C", "t"), ("Pressure · hPa", "pmer")], value="t", label="Prediction variable")
             with gr.Accordion("Filter saved configurations", open=False):
                 model = gr.Dropdown(["ALL"] + sorted({r["config"]["model"] for r in catalog.values()}), value="ALL", label="Model")
@@ -486,21 +386,18 @@ def build(suite, run, demo, *, autoload=True):
                 features = gr.Dropdown(["ALL", "none", "calendar"] + sorted({f["name"] for r in catalog.values() for f in r["config"]["features"]}), value="ALL", label="Feature / calendar inputs")
                 rag = gr.Dropdown(["ALL"] + sorted({r["config"].get("retrieval_method", "none") for r in catalog.values()}), value="ALL", label="RAG")
             selected = gr.Dropdown(matching(catalog, d0), value=d0["selected"], multiselect=True, label="Saved configurations to compare")
-            station = gr.Dropdown([("All stations", "ALL")] + [(station_label(s["id"]), s["id"]) for s in run.stations()], value="ALL", label="Station")
-            split = gr.Dropdown(run.splits, value=d0["split"], label="Saved split", visible=len(run.splits) > 1)
+            station = gr.Dropdown([("All stations", "ALL")] + [(station_label(s["id"]), s["id"]) for s in stations], value="ALL", label="Station")
+            split = gr.Dropdown(["validation"], value=d0["split"], label="Saved split", visible=False)
             lead_mode = gr.Radio([("At lead", "at"), ("Through lead", "through")], value="at", label="Horizon aggregation")
             spread = gr.Checkbox(True, label="±1 SD bars (At lead only)")
-            inspect_station = gr.Dropdown([(station_label(s["id"]), s["id"]) for s in run.stations()], value=d0["inspect_station"], label="Inspect station")
+            inspect_station = gr.Dropdown([(station_label(s["id"]), s["id"]) for s in stations], value=d0["inspect_station"], label="Inspect station")
             origin = gr.Dropdown(origins, value=d0["origin"], label="Forecast origin to inspect (UTC)")
             calendar_clock = gr.Radio([("Target valid time", "valid_time"), ("Forecast origin", "origin")], value="valid_time", label="Calendar grouping (UTC)")
             calendar_lead = gr.Dropdown([("All 48 leads", "all")] + [(f"Lead {h} h", str(h)) for h in range(1, 49)], value="all", label="Calendar lead selection")
             calendar_spread = gr.Checkbox(False, label="Daily ±1 SD bars")
-            button = gr.Button("Run saved comparison", variant="primary", interactive=not autoload)
-        with gr.Column(scale=3, min_width=500, elem_id=f"benchmark-results-{suite}"):
+            button = gr.Button("Run saved comparison", variant="primary", interactive=True)
+        with gr.Column(scale=3, min_width=500, elem_id="benchmark-results"):
             message = gr.Markdown()
-            gr.Markdown("### 2026 temperature leaderboard")
-            leaderboard_note, leaderboard_plot = gr.Markdown(), gr.Plot(show_label=False)
-            leaderboard_table = gr.Dataframe(interactive=False, label="Selected configurations · matched temperature pairs")
             gr.Markdown("### Error versus forecast horizon")
             scope, figure = gr.Markdown(), gr.Plot(show_label=False)
             with gr.Accordion("Matched support, saved configuration and provenance", open=False):
@@ -514,6 +411,9 @@ def build(suite, run, demo, *, autoload=True):
             monthly_table = gr.Dataframe(interactive=False, label="Monthly MAE and population SD (same units as the selected variable)")
             with gr.Accordion("Calendar pairs, window counts and spread", open=False):
                 calendar_table = gr.Dataframe(interactive=False)
+            gr.Markdown("### Metrics before and after the model's public release")
+            release_note = gr.Markdown()
+            release_table = gr.Dataframe(interactive=False, label="Metrics by model release date")
             gr.Markdown("### Error per 48-hour forecast window")
             window_note, window_plot = gr.Markdown(), gr.Plot(show_label=False)
             gr.Markdown("### Signed AROME correction gain\n"
@@ -535,7 +435,7 @@ def build(suite, run, demo, *, autoload=True):
                 inspect_station, origin, calendar_clock, calendar_lead, calendar_spread]
     outputs = [scope, figure, table, exclusions, provenance, inspection_note, inspection_plot, inspection_table,
                calendar_note, daily_plot, monthly_table, hourly_plot, calendar_table,
-               leaderboard_note, leaderboard_plot, leaderboard_table, window_note, window_plot, window_table,
+               release_note, release_table, window_note, window_plot, window_table,
                signed_gain_plot, absolute_gain_plot]
 
     def edit(*values):
@@ -547,24 +447,10 @@ def build(suite, run, demo, *, autoload=True):
         if d["origin"] not in {v for _, v in origins}:
             d["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
         return (gr.update(choices=choices, value=d["selected"]), gr.update(choices=origins, value=d["origin"]),
-                *feedback(d, current, busy), overview_selection(matrix, d))
-
-    def choose(evt: gr.SelectData, *values):
-        *vals, current, busy = values
-        d = draft(*vals)
-        # Route by the row's stable label, including after client-side filtering or sorting.
-        name = evt.row_value[1] if evt.row_value and len(evt.row_value) > 1 else None
-        path = matrix["routes"].get(name)
-        allowed = {p for _, p in matching(catalog, d)}
-        if path is None or path not in allowed:
-            reason = ("This reference or unavailable run cannot be selected here." if path is None else
-                      "This configuration is excluded by the current cohort or saved-configuration filters. Adjust those first.")
-            return gr.skip(), gr.skip(), reason + " " + feedback(d, current, busy)[0], feedback(d, current, busy)[1], overview_selection(matrix, d)
-        d["selected"] = [p for p in d["selected"] if p != path] if path in d["selected"] else [*d["selected"], path]
-        return edit(*[d[k] for k in KEYS], current, busy)
+                *feedback(d, current, busy))
 
     def worker(captured):
-        return read_saved(captured, catalog)
+        return read_saved(captured, catalog, sources)
 
     def finish(*values):
         *vals, current, busy = values
@@ -573,19 +459,11 @@ def build(suite, run, demo, *, autoload=True):
         return feedback(draft(*vals), current, busy)
 
     for control in controls:
-        control.input(edit, controls + [applied, guard], [selected, origin, status, button, matrix_table], queue=False, show_progress="hidden")
-    if matrix:
-        matrix_table.select(choose, controls + [applied, guard], [selected, origin, status, button, matrix_table],
-                            queue=False, show_progress="hidden")
+        control.input(edit, controls + [applied, guard], [selected, origin, status, button], queue=False, show_progress="hidden")
     (button.click(begin, controls + [applied, guard], [request, button, message], trigger_mode="once", queue=False)
      .success(worker, request, [pending, message], concurrency_limit=1)
      .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
      .then(render, [applied, changed], outputs)
      .then(finish, controls + [applied, guard], [status, button], queue=False))
-    if autoload:
-        (demo.load(lambda: worker({"draft": d0, "previous": None}), None, [pending, message])
-         .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
-         .then(render, [applied, changed], outputs)
-         .then(finish, controls + [applied, guard], [status, button], queue=False))
     return {"draft": controls, "applied": applied, "run": button, "render": outputs, "submission": guard,
-            "captured_request": request, "catalog": catalog, "matrix": matrix_table, "matrix_data": matrix}
+            "captured_request": request, "catalog": catalog}
