@@ -202,6 +202,36 @@ def load_run(path: Path) -> Run:
 from weather_lab.saved_catalog import saved_configurations
 
 
+def evidence_anchor(suite: str) -> Run | None:
+    """Build the small Benchmark page context without loading saved predictions."""
+    from weather_lab.bootstrap import load_bootstrap_config
+    from weather_lab.development import EVIDENCE_RELEASE, _bucket_file, _evidence_catalog
+
+    records = _evidence_catalog(suite)
+    if not records:
+        return None
+    record = records[0]
+    mounts = load_bootstrap_config()["bootstrap"]["snapshot"].get("mounts") or {}
+    cache = ROOT / "data/cache/benchmark-evidence" / EVIDENCE_RELEASE
+    entries = {Path(item["path"]).name: item for item in record["outputs"]}
+    manifest_path = _bucket_file(entries["manifest.json"], cache, mounts)
+    availability_path = _bucket_file(entries["case_availability.csv"], cache, mounts)
+    run_path = record["path"]
+    for name, source in (("manifest.json", manifest_path), ("case_availability.csv", availability_path)):
+        target = run_path / name
+        if not (target.is_symlink() and target.resolve() == source.resolve()):
+            target.unlink(missing_ok=True)
+            target.symlink_to(source)
+    manifest = read_json(manifest_path)
+    splits = sorted({case["split"] for case in manifest["cases"]})
+    return Run(suite, run_path, "published saved results",
+               {"run_id": record["summary"]["run_id"], "label": "Published development results",
+                "source_suite": suite, "systems": [], "forecast_config": record["config"],
+                "source_sha256": {"manifest.json": entries["manifest.json"]["sha256"],
+                                  "targets.parquet": entries["targets.parquet"]["sha256"]}},
+               manifest, {"metrics_point": pd.DataFrame({"split": splits})})
+
+
 @lru_cache(maxsize=4)
 def _matrix_files(directory: Path):
     """Verify and cache the small frozen comparison files, never read model predictions."""
@@ -249,8 +279,9 @@ def saved_matrix(suite: str, catalog: dict):
 @lru_cache(maxsize=8)
 def verified_run(path: Path) -> Run:
     """Verify immutable saved payloads once per cached run, reusing the regular UI loader."""
-    from weather_lab.development import verify_run
+    from weather_lab.development import prepare_evidence_run, verify_run
 
+    prepare_evidence_run(path)
     verify_run(path)
     return load_run(path)
 

@@ -120,7 +120,7 @@ def horizon(rows: pd.DataFrame, cumulative: bool = False) -> pd.DataFrame:
     At a fixed lead each case contributes one absolute error. SD uses ddof=0.
     Cumulative means use all available matched pairs, not means of window means.
     """
-    columns = ["model", "lead_h", "mae", "n", "n_cases", "ci95_low", "ci95_high", "n_blocks", "spread"]
+    columns = ["model", "lead_h", "mae", "rmse", "n", "n_cases", "ci95_low", "ci95_high", "n_blocks", "spread"]
     if rows.empty:
         return pd.DataFrame(columns=columns)
     table = by_lead(rows, "mae", cumulative=cumulative, intervals=False)
@@ -128,6 +128,12 @@ def horizon(rows: pd.DataFrame, cumulative: bool = False) -> pd.DataFrame:
     table = table.set_index(["model", "lead_h"]).reindex(index)
     if cumulative:
         table = table.groupby(level="model", sort=False).ffill()
+    squared = rows.assign(squared_error=rows.abs_err.pow(2)).groupby(["model", "lead_h"]).squared_error.agg(
+        squared_sum="sum", pairs="count").reindex(index)
+    if cumulative:
+        squared = squared.fillna(0)
+        squared = squared.groupby(level="model", sort=False).cumsum()
+    table["rmse"] = np.sqrt(squared.squared_sum / squared.pairs)
     table[["n", "n_cases", "n_blocks"]] = table[["n", "n_cases", "n_blocks"]].fillna(0).astype(int)
     table = table.reset_index()
     table["spread"] = np.nan
