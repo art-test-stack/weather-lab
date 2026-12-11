@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from weather_lab.common import ROOT, sha256_text
 from weather_lab_app.labels import SPLIT_NAMES, model_description, model_name, model_style, unit
-from weather_lab.forecast import qcol
+from weather_lab.contracts import qcol
 from weather_lab_app.results import case_forecast, forecast_csv, headline, headline_to, station_label
 from weather_lab.forecast_config import describe
 
@@ -220,7 +220,7 @@ def cards_html(applied, variable) -> str:
 
 def _station_obs(run, station: str, variable: str, applied=None) -> pd.DataFrame:
     if applied and applied["config"].retrieval_method != "none":
-        from weather_lab.rag_store import Store
+        from weather_lab.storage.artifacts import Store
 
         path = Store().get("archives", applied["settings"]["archive_id"])
         obs = pd.read_parquet(path / "observations.parquet")

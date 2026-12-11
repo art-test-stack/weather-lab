@@ -12,7 +12,7 @@ import gradio as gr
 import pandas as pd
 
 from weather_lab.common import sha256_file
-from weather_lab.saved_results import annual_temperature, calendar, horizon, matched, matrix_overview, one_forecast, window_mae
+from weather_lab.evaluation.saved_results import annual_temperature, calendar, horizon, matched, matrix_overview, one_forecast, window_mae
 from weather_lab_app import plots, results
 from weather_lab_app.labels import model_style
 from weather_lab_app.results import station_label
@@ -58,7 +58,7 @@ def defaults(catalog, split):
     selected = [next(p for p, r in catalog.items() if r["summary"].get("configuration_id") == name)
                 for name in wanted if any(r["summary"].get("configuration_id") == name for r in catalog.values())]
     if not selected:
-        from weather_lab.development import EVIDENCE_SUITES
+        from weather_lab.evaluation.catalog import EVIDENCE_SUITES
 
         published = any(record["summary"].get("source_suite") in EVIDENCE_SUITES for record in catalog.values())
         selected = ([p for p, record in catalog.items() if not weather_only(record["config"])][:4]
@@ -434,7 +434,7 @@ def overview_selection(matrix, d):
 
 def build(suite, run, demo, *, autoload=True):
     catalog = results.saved_configurations(suite)
-    from weather_lab.development import EVIDENCE_SUITES
+    from weather_lab.evaluation.catalog import EVIDENCE_SUITES
 
     published_evidence = suite in EVIDENCE_SUITES
     gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. Change settings, then click **Run saved comparison**.")

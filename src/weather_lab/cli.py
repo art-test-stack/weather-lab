@@ -10,12 +10,12 @@ from weather_lab.common import load_config
 
 
 def cmd_fetch(args) -> None:
-    from weather_lab.data import fetch_synop
+    from weather_lab.data.synop import fetch_synop
 
     cfg = load_config(args.config)
     fetch_synop(cfg)
     if cfg.get("arome"):
-        from weather_lab.arome import fetch_arome
+        from weather_lab.data.arome import fetch_arome
 
         recs = fetch_arome(cfg)
         ok = sum(r["status"] == "ok" for r in recs)
@@ -30,32 +30,33 @@ def cmd_prepare(args) -> None:
 
 
 def cmd_forecast_data(args) -> None:
-    from weather_lab.forecast_data import prepare
+    from weather_lab.data.exploration import prepare
 
     prepare(args.config)
 
 
 def cmd_evaluate(args) -> None:
-    from weather_lab.evaluate import run_evaluation
+    from weather_lab.evaluation.frozen import run_evaluation
 
     run_evaluation(load_config(args.config), reuse_from=Path(args.reuse) if args.reuse else None)
 
 
 def cmd_score(args) -> None:
-    from weather_lab.evaluate import rescore
+    from weather_lab.evaluation.frozen import rescore
 
     ok = rescore(Path(args.run_dir))
     sys.exit(0 if ok else 1)
 
 
 def cmd_export(args) -> None:
-    from weather_lab.example import export_example
+    from weather_lab.storage.examples import export_example
 
     export_example([Path(p) for p in args.run_dirs])
 
 
 def cmd_bootstrap(args) -> None:
-    from weather_lab.bootstrap import BootstrapError, bootstrap
+    from weather_lab.storage.locations import BootstrapError
+    from weather_lab.bootstrap import bootstrap
 
     try:
         bootstrap(args.mode, args.snapshot_url, args.snapshot_sha256, args.suite or None, weights=not args.no_weights)
@@ -65,37 +66,37 @@ def cmd_bootstrap(args) -> None:
 
 
 def cmd_spec_freeze(args) -> None:
-    from weather_lab.specs import freeze_spec
+    from weather_lab.evaluation.specs import freeze_spec
 
     freeze_spec(load_config(args.config), Path(args.run_dir) if args.run_dir else None, args.note)
 
 
 def cmd_spec_add_reference(args) -> None:
-    from weather_lab.specs import add_score_reference
+    from weather_lab.evaluation.specs import add_score_reference
 
     add_score_reference(load_config(args.config), Path(args.run_dir))
 
 
 def cmd_snapshot_publish(args) -> None:
-    from weather_lab.publish import publish_snapshot
+    from weather_lab.storage.snapshots import publish_snapshot
 
     publish_snapshot(args.id, args.bucket, dry_run=args.dry_run)
 
 
 def cmd_snapshot_check(args) -> None:
-    from weather_lab.publish import check_pinned
+    from weather_lab.storage.snapshots import check_pinned
 
     sys.exit(0 if check_pinned() else 1)
 
 
 def cmd_snapshot_build(args) -> None:
-    from weather_lab.bootstrap import build_snapshot
+    from weather_lab.storage.snapshots import build_snapshot
 
     build_snapshot(Path(args.out), args.id)
 
 
 def cmd_arome_refresh(args) -> None:
-    from weather_lab.arome import refresh_suite
+    from weather_lab.data.arome import refresh_suite
 
     refresh_suite(Path(args.base), Path(args.out_dir))
 
@@ -134,7 +135,9 @@ def cmd_diag_covariates(args) -> None:
 
 
 def cmd_models_prefetch(args) -> None:
-    from weather_lab.models import CHECKPOINTS, CheckpointError, prefetch
+    from weather_lab.models.registry import CHECKPOINTS
+    from weather_lab.models.spec import CheckpointError
+    from weather_lab.models.cache import prefetch
 
     names = args.names or ["Timestral-28M", "Timestral-209M"]
     try:
@@ -151,9 +154,13 @@ def cmd_models_prefetch(args) -> None:
 def cmd_models_status(args) -> None:
     import json
 
-    from weather_lab.status import cache_status
+    from weather_lab.evaluation.catalog import installed_runs
+    from weather_lab.models import cache as models
+    from weather_lab.storage import predictions as predcache
 
-    st = cache_status()
+    st = {"offline": models.offline(), "hub_cache": str(models.hub_cache()),
+            "checkpoints": models.checkpoint_status(), "loaded": models.MODELS.status(),
+            "model_stats": dict(models.STATS), "saved_runs": installed_runs(), "prediction_cache": predcache.status()}
     if args.json:
         print(json.dumps(st, indent=1, default=str))
         return
@@ -182,22 +189,22 @@ def cmd_diag_forecast_only(args) -> None:
 
 
 def cmd_arome_evidence(args) -> None:
-    from weather_lab.evidence import collect
+    from weather_lab.data.availability_evidence import collect
 
     collect(load_config(args.config), args.full_checksum)
 
 
 def cmd_arome_observe(args) -> None:
-    from weather_lab.evidence import observe
+    from weather_lab.data.availability_evidence import observe
 
     observe(load_config(args.config), args.last_runs)
 
 
 def cmd_compare(args) -> None:
-    from weather_lab.compare import compare, freeze_selection
+    from weather_lab.evaluation.compare import compare, freeze_selection
 
     if args.export_combined:
-        from weather_lab.compare import export_combined
+        from weather_lab.evaluation.compare import export_combined
 
         export_combined(Path(args.rule), Path(args.export_combined))
         return
@@ -222,7 +229,7 @@ def cmd_features_list(args) -> None:
 def cmd_features_select(args) -> None:
     import json
 
-    from weather_lab.feature_selection import freeze
+    from weather_lab.evaluation.feature_selection import freeze
 
     res = freeze([Path(d) for d in args.run_dir], Path(args.rule), Path(args.out))
     print(json.dumps(res, indent=1, default=str))
@@ -231,12 +238,12 @@ def cmd_features_select(args) -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="weather-lab", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    from weather_lab.rag import parser as rag_parser
+    from weather_lab.rag.cli import parser as rag_parser
 
     rag_parser(sub)
-    from weather_lab.local_benchmark import parser as local_parser
+    from weather_lab.evaluation.matrix import parser as local_parser
     local_parser(sub)
-    from weather_lab.hourly_benchmark import CONFIG, command as prepare_hourly
+    from weather_lab.evaluation.hourly import CONFIG, command as prepare_hourly
 
     hourly = sub.add_parser("prepare-hourly-benchmark", help="freeze the hourly 2026 benchmark from its pinned archive")
     hourly.add_argument("--config", default=str(CONFIG))

@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from weather_lab import evaluate
-from weather_lab.forecast import CaseBatch, ForecastBatch, QUANTILE_LEVELS
+from weather_lab.evaluation import frozen as evaluate
+from weather_lab.contracts import CaseBatch, ForecastBatch, QUANTILE_LEVELS
 
 
 def example(delay=0):
@@ -66,7 +66,7 @@ def test_arome_evaluation_reaches_extract_loader(monkeypatch):
     class ExtractRequested(Exception):
         pass
 
-    from weather_lab import arome
+    from weather_lab.data import arome
 
     loader = Mock(side_effect=ExtractRequested)
     monkeypatch.setattr(arome, "load_arome", loader)

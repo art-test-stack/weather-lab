@@ -10,7 +10,7 @@ wheels/
 *.json
 .env
 .tmp
-data/
+/data/
 # Virtual environments
 .venv
 docs/

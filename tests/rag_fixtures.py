@@ -3,8 +3,8 @@ import numpy as np
 import pandas as pd
 
 from weather_lab.common import write_json
-from weather_lab.rag_index import METHODS, embedding
-from weather_lab.rag_store import Store
+from weather_lab.rag.index import METHODS, embedding
+from weather_lab.storage.artifacts import Store
 
 PRODUCT = "meteofrance_arome_france"
 

@@ -45,8 +45,8 @@ def preload_entries() -> list[str]:
     HF_HOME), which is where the app's loader looks unless HF_HOME/HF_HUB_CACHE is changed; so neither
     variable is set for the Space.
     """
-    from weather_lab.bootstrap import load_bootstrap_config
-    from weather_lab.models import CHECKPOINTS
+    from weather_lab.storage.locations import load_bootstrap_config
+    from weather_lab.models.registry import CHECKPOINTS
 
     names = load_bootstrap_config()["bootstrap"].get("space_preload") or []
     return [f"{CHECKPOINTS[n].repo} {','.join(CHECKPOINTS[n].files)} {CHECKPOINTS[n].revision}" for n in names]

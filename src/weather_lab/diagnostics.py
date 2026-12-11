@@ -7,12 +7,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from weather_lab import arome as arome_mod
+from weather_lab.data import arome as arome_mod
 from weather_lab.common import ROOT, Config, read_json, write_json
-from weather_lab.data import load_observations
-from weather_lab.evaluate import build_adapters, make_batch
-from weather_lab.forecast import Timestral
-from weather_lab.suite import cases_from_manifest
+from weather_lab.data.synop import load_observations
+from weather_lab.evaluation.frozen import build_adapters, make_batch
+from weather_lab.models.timestral import Timestral
+from weather_lab.evaluation.suite import cases_from_manifest
 
 OUT = ROOT / "experiments"
 
@@ -115,7 +115,8 @@ def _variant(cfg: Config, mode: str | None) -> Timestral:
 def _quantiles(model: Timestral, ctx: np.ndarray, known: np.ndarray | None, h: int) -> np.ndarray:
     import torch
 
-    from weather_lab.models import MODELS, resolve
+    from weather_lab.models.cache import MODELS
+    from weather_lab.models.registry import resolve
 
     item = MODELS.get(resolve(model.checkpoint, model.revision))
     fc = item.forecaster
@@ -130,7 +131,7 @@ def trace_rows(model: Timestral, ctx: np.ndarray, known: np.ndarray | None, h: i
     from timestral.masks import compute_enc_key_validity
     from timestral.scaler import instance_norm_stats
 
-    from weather_lab.forecast import load_timestral
+    from weather_lab.models.timestral import load_timestral
 
     fc, _ = load_timestral(model.checkpoint, model.revision)
     inputs, mask = fc._as_context(ctx, None)
@@ -253,7 +254,8 @@ def forecast_only_response(cfg: Config, sizes: tuple[str, ...] = ("Timestral-28M
     For each, the change of the normalised covariate actually seen by the model is reported next to the
     change of the temperature quantiles, for the forecast-only setup and, as a control, the archived one.
     """
-    from weather_lab.models import CHECKPOINTS as REGISTRY, MODELS
+    from weather_lab.models.registry import CHECKPOINTS as REGISTRY
+    from weather_lab.models.cache import MODELS
 
     batch, _, _ = load_suite_batch(cfg)
     if case_ids:

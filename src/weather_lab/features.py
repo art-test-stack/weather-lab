@@ -4,7 +4,7 @@ A feature group turns data available at a forecast's origin into extra input row
 its version, role, data dependencies, availability rule, missing-value handling and parameters
 (defaults + allowed values). `build` produces model-independent arrays (`FeatureInputs`); an adapter
 translates them into its native interface (Timestral: past rows -> `past_covariates`, known rows ->
-`known_covariates`). Whether a model family can take a role is in `weather_lab.models.FAMILIES`; whether
+`known_covariates`). Whether a model family can take a role is in `weather_lab.models.registry.FAMILIES`; whether
 the data exist for a case is checked by `weather_lab.forecast_config.check`.
 
 How the pinned Timestral (`a534bdb`) takes extra inputs, checked in its source:

@@ -5,10 +5,10 @@ import pytest
 
 from weather_lab.common import read_json, write_json
 from weather_lab.forecast_config import ForecastConfig
-from weather_lab.hourly_benchmark import prepare
-from weather_lab.local_benchmark import configurations
-from weather_lab.rag_store import Store
-from weather_lab import saved_catalog
+from weather_lab.evaluation.hourly import prepare
+from weather_lab.evaluation.matrix import configurations
+from weather_lab.storage.artifacts import Store
+from weather_lab.evaluation import catalog as saved_catalog
 
 
 def test_original_hourly_builder_limits_new_window_without_changing_defaults(tmp_path):
