@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from functools import lru_cache
 import json
 import os
 import shutil
@@ -21,6 +22,100 @@ from weather_lab.forecast import QUANTILE_LEVELS, exploratory_inputs, qcol
 from weather_lab.forecast_config import ForecastConfig, build_adapter, check
 from weather_lab.predcache import make_key
 from weather_lab.suite import cases_from_manifest
+
+
+EVIDENCE_RELEASE = "d8bcd2b9673460176c502104e376ea7df93f3346844465998676c5a4ebec7dec"
+EVIDENCE_SUITES = ("hourly-post-benchmark-2026-v1", "hourly-december-week7-2026-v1")
+EVIDENCE_PREFIX = f"evidence/benchmark-results/v1/{EVIDENCE_RELEASE}"
+
+
+def _bucket_file(entry: dict, cache: Path, mounts: dict[str, str]) -> Path:
+    """Resolve one immutable evidence object, preferring the attached bucket over a local cache."""
+    from weather_lab.bootstrap import BUCKET_PREFIX, download, resolve_bucket
+
+    bucket = "ai-testack/weather-lab-storage"
+    remote = entry.get("bucket_path") or f"{EVIDENCE_PREFIX}/{entry['bundle_path']}"
+    url = f"{BUCKET_PREFIX}{bucket}/{remote}"
+    _, _, mounted = resolve_bucket(url, mounts)
+    if mounted is not None:
+        if sha256_file(mounted) != entry["sha256"]:
+            raise ValueError(f"Published artifact checksum differs: {remote}")
+        return mounted
+    destination = cache / entry["sha256"] / Path(entry["path"]).name
+    return download(url, destination, entry["sha256"], lambda *_: None, entry["path"], 0, 1, mounts)
+
+
+@lru_cache(maxsize=2)
+def _evidence_catalog(suite: str) -> list[dict]:
+    """Read small catalogue metadata for the two published, app-compatible result suites."""
+    if suite not in EVIDENCE_SUITES:
+        return []
+    from weather_lab.bootstrap import load_bootstrap_config
+
+    bucket = "ai-testack/weather-lab-storage"
+    mounts = load_bootstrap_config()["bootstrap"]["snapshot"].get("mounts") or {}
+    cache = ROOT / "data/cache/benchmark-evidence" / EVIDENCE_RELEASE
+    manifest_entry = {"path": "manifest.json", "bucket_path": f"{EVIDENCE_PREFIX}/manifest.json",
+                      "sha256": EVIDENCE_RELEASE}
+    release_path = _bucket_file(manifest_entry, cache, mounts)
+    if sha256_file(release_path) != EVIDENCE_RELEASE:
+        raise ValueError("Published benchmark catalogue checksum differs from its pinned identity")
+    release = read_json(release_path)
+    files = {item["path"]: item for item in release["files"]}
+    found = []
+    for descriptor in release["runs"].values():
+        if descriptor.get("suite") != suite or descriptor.get("classification") != "development":
+            continue
+        outputs = [files[path] for path in descriptor["outputs"] if path in files]
+        by_name = {Path(item["path"]).name: item for item in outputs}
+        config_entry = by_name.get("forecast_config.json")
+        run_entry = by_name.get("run.json")
+        manifest_run = by_name.get("manifest.json")
+        if not (config_entry and run_entry and manifest_run and "predictions.parquet" in by_name
+                and "targets.parquet" in by_name):
+            continue
+        config = read_json(_bucket_file(config_entry, cache, mounts))
+        if config.get("model") not in {"Timestral-28M", "Timestral-209M", "t0-gamma"}:
+            continue
+        run_path = cache / "runs" / suite / descriptor["run_id"]
+        run_path.mkdir(parents=True, exist_ok=True)
+        # A compact sidecar lets selected-run verification resolve every saved file lazily.
+        write_json(run_path / ".evidence.json", {
+            "suite": suite,
+            "run_id": descriptor["run_id"],
+            "outputs": outputs,
+        })
+        label = (f"{config['model']} · {config['prediction_target']} · {config['conditioning']} · "
+                 f"{config['context_days']} d · {'calendar' if config['calendar'] else 'no calendar'} · "
+                 f"{descriptor['run_id']}")
+        found.append({"path": run_path, "label": label, "config": config,
+                      "summary": {"source_suite": suite, "forecast_config": config,
+                                  "run_id": descriptor["run_id"], "run_json_sha256": run_entry["sha256"],
+                                  "manifest_sha256": manifest_run["sha256"]},
+                      "descriptor": descriptor, "outputs": outputs})
+    return sorted(found, key=lambda item: item["summary"]["run_id"])
+
+
+def prepare_evidence_run(path: Path) -> None:
+    """Link or cache a selected run's pinned objects in the ordinary run layout for existing readers."""
+    sidecar = path / ".evidence.json"
+    if not sidecar.exists():
+        return
+    from weather_lab.bootstrap import load_bootstrap_config
+
+    record = read_json(sidecar)
+    mounts = load_bootstrap_config()["bootstrap"]["snapshot"].get("mounts") or {}
+    cache = ROOT / "data/cache/benchmark-evidence" / EVIDENCE_RELEASE
+    for entry in record["outputs"]:
+        name = Path(entry["path"]).name
+        if Path(entry["path"]).parent.name != record["run_id"]:
+            continue
+        target = path / name
+        source = _bucket_file(entry, cache, mounts)
+        if target.is_symlink() and target.resolve() == source.resolve():
+            continue
+        target.unlink(missing_ok=True)
+        target.symlink_to(source)
 
 
 def location() -> Path:

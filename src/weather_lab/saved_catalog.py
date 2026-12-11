@@ -6,7 +6,7 @@ from weather_lab.forecast_config import ForecastConfig, check
 
 
 def saved_configurations(suite: str) -> dict[str, dict]:
-    """Small discovery records only; no prediction reads, network calls or inference."""
+    """Read exact saved configuration records, without loading predictions or running inference."""
     from weather_lab.development import location, saved_runs
 
     found, seen = {}, set()
@@ -28,6 +28,11 @@ def saved_configurations(suite: str) -> dict[str, dict]:
                 seen.add(digest)
             found[path] = {"label": rec.get("configuration_id", label).replace("/", " · ").replace("-prediction", " prediction"),
                            "config": c, "summary": rec}
+    from weather_lab.development import _evidence_catalog
+
+    for item in _evidence_catalog(suite):
+        path = str(item["path"])
+        found[path] = {"label": item["label"], "config": item["config"], "summary": item["summary"]}
     labels = [r["label"] for r in found.values()]
     for path, record in found.items():
         if labels.count(record["label"]) > 1:

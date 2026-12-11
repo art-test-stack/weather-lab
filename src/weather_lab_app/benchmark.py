@@ -57,8 +57,14 @@ def defaults(catalog, split):
               "Timestral-209M/residual-prediction", "t0-gamma/residual-prediction"]
     selected = [next(p for p, r in catalog.items() if r["summary"].get("configuration_id") == name)
                 for name in wanted if any(r["summary"].get("configuration_id") == name for r in catalog.values())]
+    if not selected:
+        from weather_lab.development import EVIDENCE_SUITES
+
+        published = any(record["summary"].get("source_suite") in EVIDENCE_SUITES for record in catalog.values())
+        selected = ([p for p, record in catalog.items() if not weather_only(record["config"])][:4]
+                    if published else list(catalog)[:4])
     return dict(cohort="arome", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
-                selected=selected or list(catalog)[:4], variable="t", station="ALL", split=split,
+                selected=selected, variable="t", station="ALL", split=split,
                 lead_mode="at", spread=True, inspect_station="07149", origin="",
                 calendar_clock="valid_time", calendar_lead="all", calendar_spread=False)
 
@@ -151,7 +157,7 @@ def _read_horizon(request, catalog):
                 "window_errors": window_result,
                 "frames": frames, "targets": targets, "cases": cases,
                 "reference_path": reference.path if reference else None,
-                "provenance": pd.DataFrame(provenance)}, "Read saved predictions and targets; no inference, downloads or frozen-score writes."
+                "provenance": pd.DataFrame(provenance)}, "Read saved predictions and targets; no inference or frozen-score writes."
     except Exception as exc:
         return None, f"Saved comparison unavailable: {type(exc).__name__}: {exc}. Displayed results are unchanged."
 
@@ -426,12 +432,16 @@ def overview_selection(matrix, d):
     return table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"}, na_rep="Unavailable")
 
 
-def build(suite, run, demo):
+def build(suite, run, demo, *, autoload=True):
     catalog = results.saved_configurations(suite)
+    from weather_lab.development import EVIDENCE_SUITES
+
+    published_evidence = suite in EVIDENCE_SUITES
     gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. Change settings, then click **Run saved comparison**.")
     if not catalog:
         gr.Markdown("No saved hourly 48-hour configurations found locally or on the mounted bucket. "
-                    "After explicitly publishing or installing results, restart the app to discover them. This panel never downloads results.")
+                    "After explicitly publishing or installing results, restart the app to discover them. "
+                    "This panel never runs inference; it reads saved predictions only after a comparison is run.")
         return None
     d0 = defaults(catalog, run.splits[-1])
     cases = run.cases()
@@ -444,21 +454,29 @@ def build(suite, run, demo):
         supported = [value for _, value in origins if value in available]
         if supported:
             d0["origin"] = supported[-1]
-    gr.Markdown("### All saved matrix configurations · temperature and pressure")
-    try:
-        matrix = overview(suite, catalog, run)
-        gr.Markdown(matrix["note"])
-    except Exception as exc:
+    if published_evidence:
+        gr.Markdown(f"### {len(catalog)} published configurations · development results\n"
+                    "No frozen all-configuration score matrix is published for this suite. "
+                    "Select saved configurations below; MAE and RMSE are recomputed from their saved forecasts "
+                    "and observations on the displayed matched support.")
         matrix = None
-        gr.Markdown(f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below.")
+    else:
+        gr.Markdown("### All saved matrix configurations · temperature and pressure")
+        try:
+            matrix = overview(suite, catalog, run)
+            gr.Markdown(matrix["note"])
+        except Exception as exc:
+            matrix = None
+            gr.Markdown(f"All-configuration table unavailable: {exc}. Saved subset comparisons remain available below.")
     matrix_table = gr.Dataframe(overview_selection(matrix, d0) if matrix else pd.DataFrame(), interactive=False,
-        visible=matrix is not None, label="Click rows to choose configurations for the plots below", elem_id="matrix-selector",
+        visible=matrix is not None, label="Click rows to choose configurations for the plots below",
+        elem_id=f"matrix-selector-{suite}",
         datatype=["bool", "str", "number", "number", "number", "number"], max_height=500, wrap=True, show_search="filter")
-    status = gr.Markdown()
-    applied, guard = gr.State(None), gr.State({"busy": True})
+    status = gr.Markdown("Run a saved comparison to load this period." if not autoload else "")
+    applied, guard = gr.State(None), gr.State({"busy": autoload})
     request, pending, changed = gr.State(None), gr.State(None), gr.State(True)
     with gr.Row(equal_height=False):
-        with gr.Column(scale=1, min_width=290, elem_id="benchmark-config"):
+        with gr.Column(scale=1, min_width=290, elem_id=f"benchmark-config-{suite}"):
             cohort = gr.Radio([("AROME-supported", "arome"), ("Broader weather-only", "weather")], value=d0["cohort"], label="Coverage cohort")
             variable = gr.Radio([("Temperature · °C", "t"), ("Pressure · hPa", "pmer")], value="t", label="Prediction variable")
             with gr.Accordion("Filter saved configurations", open=False):
@@ -477,8 +495,8 @@ def build(suite, run, demo):
             calendar_clock = gr.Radio([("Target valid time", "valid_time"), ("Forecast origin", "origin")], value="valid_time", label="Calendar grouping (UTC)")
             calendar_lead = gr.Dropdown([("All 48 leads", "all")] + [(f"Lead {h} h", str(h)) for h in range(1, 49)], value="all", label="Calendar lead selection")
             calendar_spread = gr.Checkbox(False, label="Daily ±1 SD bars")
-            button = gr.Button("Run saved comparison", variant="primary", interactive=False)
-        with gr.Column(scale=3, min_width=500, elem_id="benchmark-results"):
+            button = gr.Button("Run saved comparison", variant="primary", interactive=not autoload)
+        with gr.Column(scale=3, min_width=500, elem_id=f"benchmark-results-{suite}"):
             message = gr.Markdown()
             gr.Markdown("### 2026 temperature leaderboard")
             leaderboard_note, leaderboard_plot = gr.Markdown(), gr.Plot(show_label=False)
@@ -486,7 +504,7 @@ def build(suite, run, demo):
             gr.Markdown("### Error versus forecast horizon")
             scope, figure = gr.Markdown(), gr.Plot(show_label=False)
             with gr.Accordion("Matched support, saved configuration and provenance", open=False):
-                table = gr.Dataframe(interactive=False, label="Horizon MAE and descriptive spread")
+                table = gr.Dataframe(interactive=False, label="Horizon MAE, RMSE and descriptive spread")
                 exclusions = gr.Dataframe(interactive=False, label="Exclusions (overlapping counts)")
                 provenance = gr.Dataframe(interactive=False, label="Original saved provenance")
             gr.Markdown("### Hour-of-day MAE")
@@ -564,9 +582,10 @@ def build(suite, run, demo):
      .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
      .then(render, [applied, changed], outputs)
      .then(finish, controls + [applied, guard], [status, button], queue=False))
-    (demo.load(lambda: worker({"draft": d0, "previous": None}), None, [pending, message])
-     .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
-     .then(render, [applied, changed], outputs)
-     .then(finish, controls + [applied, guard], [status, button], queue=False))
+    if autoload:
+        (demo.load(lambda: worker({"draft": d0, "previous": None}), None, [pending, message])
+         .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
+         .then(render, [applied, changed], outputs)
+         .then(finish, controls + [applied, guard], [status, button], queue=False))
     return {"draft": controls, "applied": applied, "run": button, "render": outputs, "submission": guard,
             "captured_request": request, "catalog": catalog, "matrix": matrix_table, "matrix_data": matrix}
