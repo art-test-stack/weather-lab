@@ -28,7 +28,7 @@ from weather_lab.evaluation.suite import cases_from_manifest
 
 
 DEVELOPMENT_SOURCES = (
-    "common", "contracts", "data.arome", "data.arome_inputs", "data.inputs", "evaluation.development",
+    "common", "contracts", "data.arome", "data.arome_inputs", "data.inputs", "evaluation.catalog", "evaluation.development",
     "evaluation.frozen", "evaluation.scoring", "evaluation.suite", "features", "forecast_config",
     "models.arome_error", "models.baselines", "models.cache", "models.precision", "models.registry",
     "models.spec", "models.timestral", "storage.predictions",

@@ -112,10 +112,9 @@ def plan(config, device, *, configs=None):
         raise ValueError(f"Matrix execution plan is missing checkpoint pins for {sorted(missing)}")
     families = {ck.family for ck in checkpoints.values()}
     native_sources = ("models.t0",) if "t0" in families else ()
-    catalog_sources = ("evaluation.catalog",) if config.get("saved_catalog") else ()
     sources = source_fingerprints(
         "evaluation.matrix", "bootstrap", *development.DEVELOPMENT_SOURCES, *development.HOURLY_SOURCES,
-        *development.RETRIEVAL_SOURCES, "rag.growing", *native_sources, *catalog_sources,
+        *development.RETRIEVAL_SOURCES, "rag.growing", "storage.snapshots", *native_sources,
     )
     runtime = environment() | {"pyarrow": version("pyarrow")}
     if "t0" in families:
