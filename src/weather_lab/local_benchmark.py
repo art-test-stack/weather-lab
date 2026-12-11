@@ -1,6 +1,9 @@
 """Local-only matrix execution; inference and later bucket publication are separate commands."""
 from __future__ import annotations
 
+import json
+import subprocess
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +11,8 @@ import pandas as pd
 import yaml
 
 from weather_lab import development, models
-from weather_lab.common import ROOT, environment, read_json, sha256_file, write_json
+from weather_lab.common import (CODE_SHA256_VERSION, ROOT, environment, read_json, sha256_file, sha256_text,
+                                source_fingerprints, write_json)
 from weather_lab.forecast_config import ForecastConfig, check
 from weather_lab.rag_store import Store
 from weather_lab.suite import cases_from_manifest
@@ -60,53 +64,101 @@ def configurations(config):
     return result
 
 
-def completed(out, config, configs):
+def completed(out, config, configs, *, plan_sha256=None):
     found = {}
     for path in sorted((out / "runs").glob("*/run.json")):
         rec = read_json(path)
         if rec.get("source_suite") != config["suite"]:
             raise ValueError("output contains results from another source suite; choose a new output directory")
+        if plan_sha256 is not None and rec.get("matrix_plan_sha256") != plan_sha256:
+            raise ValueError("Saved run does not belong to this execution plan; choose a new output directory")
         for name, cfg in configs:
             if rec["forecast_config"] == cfg.as_dict():
+                if plan_sha256 is not None and name in found:
+                    raise ValueError(f"Multiple saved runs for {name} in this execution plan")
                 development.verify_run(path.parent)
                 found[name] = path.parent
                 break
+        else:
+            if plan_sha256 is not None:
+                raise ValueError("Saved run configuration is absent from this execution plan")
     return found
 
 
-def plan(config, device):
-    files = ("local_benchmark.py", "development.py", "forecast.py", "forecast_config.py", "hourly_benchmark.py",
-             "features.py", "t0_adapter.py", "rag_adapters.py", "rag_index.py", "rag_arome_error.py", "rag_evaluate.py",
-             "arome_inputs.py", "precision.py", "models.py", "suite.py", "common.py", "evaluate.py", "scoring.py",
-             "growing_rag.py")
-    runtime = environment()
+def _source_revision():
+    message = "Creating a matrix execution plan requires the Weather-Lab source checkout with uv.lock"
+    if not (ROOT / "uv.lock").is_file() or not (ROOT / ".git").exists():
+        raise ValueError(message)
+    try:
+        top, revision = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.PIPE
+        ).splitlines()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ValueError(message) from exc
+    if Path(top).resolve() != ROOT.resolve():
+        raise ValueError(message)
+    return revision
+
+
+def plan(config, device, *, configs=None):
+    revision = _source_revision()
+    configs = configurations(config) if configs is None else configs
+    checkpoints = {name: models.CHECKPOINTS[name] for name in config["checkpoints"]}
+    missing = {cfg.model for _, cfg in configs} - checkpoints.keys()
+    if missing:
+        raise ValueError(f"Matrix execution plan is missing checkpoint pins for {sorted(missing)}")
+    families = {ck.family for ck in checkpoints.values()}
+    native_sources = ("t0_adapter",) if "t0" in families else ()
+    catalog_sources = ("saved_catalog",) if config.get("saved_catalog") else ()
+    sources = source_fingerprints(
+        "local_benchmark", "bootstrap", *development.DEVELOPMENT_SOURCES, *development.HOURLY_SOURCES,
+        *development.RETRIEVAL_SOURCES, "growing_rag", *native_sources, *catalog_sources,
+    )
+    runtime = environment() | {"pyarrow": version("pyarrow")}
+    if "t0" in families:
+        runtime["tfc-t0"] = version("tfc-t0")
+    if "timestral" in families:
+        from weather_lab.evaluate import _timestral_commit
+
+        runtime["timestral"] = _timestral_commit()
+        if runtime["timestral"] == "unknown":
+            raise ValueError("Cannot identify the installed Timestral runtime for the matrix execution plan")
     return {"matrix": config["matrix"], "suite": config["suite"], "source_artifact": config["source_artifact"],
             "device": device, "inference_batch_size": BATCH_SIZE,
-            "configurations": {n: c.as_dict() for n, c in configurations(config)},
-            "checkpoints": {m: {"repo": models.CHECKPOINTS[m].repo, "revision": models.CHECKPOINTS[m].revision,
-                                 "sha256": models.CHECKPOINTS[m].sha256} for m in config["checkpoints"]},
-            "runtime": {k: runtime[k] for k in ("python", "torch", "numpy", "pandas", "torch_threads")},
-            "uv_lock_sha256": sha256_file(ROOT / "uv.lock"),
-            "code_sha256": {n: sha256_file(Path(__file__).with_name(n)) for n in files}}
+            "index_artifacts": {key: config[key] for key in ("weather_index", "error_index") if key in config},
+            "configurations": {n: c.as_dict() for n, c in configs},
+            "checkpoints": {name: {"repo": ck.repo, "revision": ck.revision, "sha256": ck.sha256}
+                            for name, ck in checkpoints.items()},
+            "runtime": runtime, "uv_lock_sha256": sha256_file(ROOT / "uv.lock"),
+            "code_revision": revision, **sources}
 
 
 def run(config, out, device="cpu", predict=None, log=print):
+    out = Path(out).resolve()
+    frozen = out / "matrix_plan.json"
+    frozen_exists = frozen.exists()
+    saved = read_json(frozen) if frozen_exists else None
+    if frozen_exists and (not isinstance(saved, dict) or saved.get("code_sha256_version") != CODE_SHA256_VERSION):
+        raise ValueError("Use the matching historical source checkout and runtime to resume this execution plan "
+                         "or choose a new output directory")
+    if not frozen_exists and any((out / "runs").glob("*/run.json")):
+        raise ValueError("Cannot resume saved runs without their original matrix plan")
+
+    configs = configurations(config)
+    requested = plan(config, device, configs=configs)
+    if frozen_exists and saved != requested:
+        raise ValueError("This output's matrix plan is frozen; resume with identical source, runtime and settings "
+                         "or choose a new output directory")
     import torch
 
     if device == "cuda" and not torch.cuda.is_available() or device == "mps" and not torch.backends.mps.is_available():
         raise ValueError(f"{device} is unavailable; choose an available device explicitly")
-    out = Path(out).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    frozen = out / "matrix_plan.json"
-    requested = plan(config, device)
-    if frozen.exists() and read_json(frozen) != requested:
-        raise ValueError("this output's matrix plan is frozen; resume with identical code/settings or choose a new output directory")
-    if not frozen.exists():
+    if not frozen_exists:
         pending = out / "matrix_plan.pending"
         write_json(pending, requested)
         pending.replace(frozen)
-    configs = configurations(config)
-    done = completed(out, config, configs)
+    plan_sha256 = sha256_text(json.dumps(requested, sort_keys=True))
+    done = completed(out, config, configs, plan_sha256=plan_sha256)
     source = Store().get("suites", config["source_artifact"])
     if read_json(source / "run.json")["suite"] != config["suite"]:
         raise ValueError("matrix source artifact differs from its suite")
@@ -140,7 +192,8 @@ def run(config, out, device="cpu", predict=None, log=print):
                 if not hasattr(progress, "last") or fraction - progress.last >= .02 or fraction == 1:
                     progress.last = fraction
                     log(f"  {name}: {desc}", flush=True)
-            done[name] = development.run(source, cfg, predict=worker, progress=progress, root=out / "runs")
+            done[name] = development.run(source, cfg, predict=worker, progress=progress, root=out / "runs",
+                                         matrix_plan_sha256=plan_sha256)
         rec = read_json(done[name] / "run.json")
         # Small discovery record; the original scored files and run provenance stay unchanged.
         write_json(done[name] / "matrix_setup.json", {"configuration_id": name, "matrix": config["matrix"],
@@ -212,7 +265,6 @@ def compare(config, out, log=print):
 
 def publish(config, out):
     """Explicit later upload: data first, run completion records last; never runs inference."""
-    import subprocess
     from weather_lab.publish import DEFAULT_BUCKET
 
     out = Path(out).resolve()
