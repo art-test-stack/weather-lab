@@ -16,7 +16,7 @@ dependencies = [
     "requests>=2.34.2",
     "timestral",
     "tfc-t0[torch]==0.6.0",  # native t0 and retrieval; checkpoints remain explicit downloads
-    "spaces>=0.51.3",
+    "spaces==0.52.1",  # must match the version installed by the Hugging Face Space builder
     "torch==2.13.0",  # ZeroGPU supports torch 2.8.0-2.13.0 (Space hardware: zero-a10g)
 ]
 
