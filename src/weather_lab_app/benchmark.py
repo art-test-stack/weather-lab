@@ -12,7 +12,8 @@ import pandas as pd
 
 from weather_lab.evaluation.saved_results import KEYS as PAIR_KEYS
 from weather_lab.evaluation.saved_results import (
-    annual_temperature, calendar, horizon, matched, matrix_overview, one_forecast, release_errors, window_mae,
+    annual_temperature, calendar, horizon, mae_summary, matched, matrix_overview, one_forecast, release_errors,
+    summarize_windows,
 )
 from weather_lab_app import benchmark_sources, plots, results
 from weather_lab_app.labels import MODEL_RELEASE_DATES, model_style, unit
@@ -56,7 +57,7 @@ def defaults(catalog, split):
               "Timestral-209M/residual-prediction", "t0-gamma/residual-prediction"]
     selected = [next(p for p, r in catalog.items() if r["summary"].get("configuration_id") == name)
                 for name in wanted if any(r["summary"].get("configuration_id") == name for r in catalog.values())]
-    return dict(cohort="available", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
+    return dict(cohort="arome", model="ALL", target="ALL", conditioning="ALL", features="ALL", rag="ALL",
                 selected=selected or list(catalog)[:4], variable="t", station="ALL", split=split,
                 lead_mode="at", spread=True, inspect_station="07149", origin="",
                 calendar_clock="valid_time", calendar_lead="all", calendar_spread=False)
@@ -65,19 +66,26 @@ def defaults(catalog, split):
 def feedback(d, applied, guard):
     pending = applied is None or d != applied["draft"]
     text = "Changes pending — click Run saved comparison. Displayed results are unchanged." if pending else "Showing the applied saved comparison."
+    if guard["busy"]:
+        text = "Reading saved results…"
     if not d["selected"]:
         text += " Select at least one saved configuration."
     return text, gr.update(interactive=bool(d["selected"]) and not guard["busy"],
                            value="Reading saved results…" if guard["busy"] else "Run saved comparison")
 
 
-def begin(*values):
+def begin(*values, initial=False):
     *vals, applied, guard = values
     with _LOCK:
+        if initial and (guard.get("started") or guard["busy"]):
+            # Stop the success chain without overwriting an in-flight request.
+            raise gr.Error("The saved comparison has already been started.", visible=False, print_exception=False)
         if guard["busy"]:
             raise gr.Error("A saved comparison is already being read in this session")
         guard["busy"] = True
-    return {"draft": draft(*vals), "previous": applied}, gr.update(interactive=False), "Reading saved results…"
+        guard["started"] = True
+    loading = "Reading saved results…"
+    return {"draft": draft(*vals), "previous": applied}, gr.update(interactive=False), loading, loading
 
 
 def data_key(d):
@@ -155,28 +163,34 @@ def _read_horizon(request, catalog, sources):
         args = (targets, cases, variable, d["station"], d["split"])
         rows, support = matched(common, *args)
         if variable == "t":
-            temperature = common
-        elif d["cohort"] == "arome":
-            temperature["arome-raw"] = (pd.concat(temperature_reference, ignore_index=True) if temperature_reference else
-                                        pd.DataFrame(columns=benchmark_sources.AROME_COLUMNS))
-        leaderboard, annual_support = annual_temperature(temperature, targets, cases, d["station"], d["split"])
+            leaderboard, annual_support = mae_summary(rows, common), support
+        else:
+            if d["cohort"] == "arome":
+                temperature["arome-raw"] = (pd.concat(temperature_reference, ignore_index=True) if temperature_reference else
+                                            pd.DataFrame(columns=benchmark_sources.AROME_COLUMNS))
+            leaderboard, annual_support = annual_temperature(temperature, targets, cases, d["station"], d["split"])
         chronological, releases_table = [], []
+        windows, window_support = [], {}
+        raw_rows, raw_support = matched({"arome-raw": reference}, *args)
+        if d["cohort"] == "arome":
+            raw_pairs = pd.MultiIndex.from_frame(raw_rows[PAIR_KEYS])
         for key, frame in frames.items():
-            cohort = {key: frame, "arome-raw": reference} if d["cohort"] == "arome" else {key: frame}
-            pair_rows, _ = matched(cohort, *args)
-            selected = pair_rows[pair_rows.model.eq(key)]
+            model_rows, model_support = matched({key: frame}, *args)
+            selected = model_rows
+            if d["cohort"] == "arome":
+                model_pairs = pd.MultiIndex.from_frame(model_rows[PAIR_KEYS])
+                selected = model_rows[model_pairs.isin(raw_pairs)]
             chronological.append(selected)
             releases_table.append((names[key], releases[key], *release_errors(selected, releases[key])))
             if d["cohort"] == "arome":
-                selected_ref = pair_rows[pair_rows.model.eq("arome-raw")]
+                selected_ref = raw_rows[raw_pairs.isin(model_pairs)]
                 releases_table.append((f"AROME raw paired with {names[key]}", releases[key],
                                        *release_errors(selected_ref, releases[key])))
-        raw_rows, _ = matched({"arome-raw": reference}, *args)
-        chronological.append(raw_rows)
-        windows, window_support = [], {}
-        for key, frame in {**frames, "arome-raw": reference}.items():
-            table, window_support[key] = window_mae(frame, *args)
+            table, window_support[key] = summarize_windows(model_rows, model_support, cases, d["station"], d["split"])
             windows.append(table.assign(model=key))
+        chronological.append(raw_rows)
+        table, window_support["arome-raw"] = summarize_windows(raw_rows, raw_support, cases, d["station"], d["split"])
+        windows.append(table.assign(model="arome-raw"))
         message = "Loaded saved forecasts and observations."
         if missing:
             message += "\n\nUnavailable artifacts (coverage is shown as gaps):\n" + "\n".join(f"- {m}" for m in missing)
@@ -420,7 +434,7 @@ def frozen_matrix(run, catalog):
                         "Temperature pairs", "Pressure pairs"]]
 
 
-def build(sources, demo):
+def build(sources, tab):
     gr.Markdown("## Compare saved configurations\nSaved predictions and targets only. "
                 "Change settings, then click **Run saved comparison**.")
     catalog, warnings = benchmark_sources.catalogue(sources)
@@ -433,7 +447,8 @@ def build(sources, demo):
     stations = next(iter(sources.values())).stations()
     gr.Markdown(f"{len(catalog)} saved configurations · forecast origins "
                 f"{cases.origin.min():%Y-%m-%d} through {cases.origin.max():%Y-%m-%d} UTC.")
-    if historical := sources.get(benchmark_sources.HISTORICAL):
+    historical = sources.get(benchmark_sources.HISTORICAL)
+    if historical:
         gr.Markdown("### All saved matrix configurations · temperature and pressure")
         try:
             note, table = frozen_matrix(historical, catalog)
@@ -449,9 +464,14 @@ def build(sources, demo):
     d0["inspect_station"] = stations[0]["id"]
     origins = origin_choices(cases, d0["inspect_station"])
     d0["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
-    status = gr.Markdown("Run a saved comparison to load the results.")
+    if historical:
+        availability = historical.case_availability()
+        if {"arome_48h_available", "verified_targets"} <= set(availability):
+            available = set(availability.loc[
+                availability.arome_48h_available & availability.verified_targets.ge(96), "case_id"])
+            d0["origin"] = next((value for _, value in reversed(origins) if value in available), d0["origin"])
+    status = gr.Markdown("The default saved comparison loads when you open this tab.")
     applied, guard = gr.State(None), gr.State({"busy": False})
-    request, pending, changed = gr.State(None), gr.State(None), gr.State(True)
     with gr.Row(equal_height=False):
         with gr.Column(scale=1, min_width=290, elem_id="benchmark-config"):
             cohort = gr.Radio([("Available saved coverage", "available"), ("Pair with issued AROME", "arome")], value=d0["cohort"], label="Coverage cohort")
@@ -540,10 +560,22 @@ def build(sources, demo):
 
     for control in controls:
         control.input(edit, controls + [applied, guard], [selected, origin, status, button], queue=False, show_progress="hidden")
-    (button.click(begin, controls + [applied, guard], [request, button, message], trigger_mode="once", queue=False)
-     .success(worker, request, [pending, message], concurrency_limit=1)
-     .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
-     .then(render, [applied, changed], outputs)
-     .then(finish, controls + [applied, guard], [status, button], queue=False))
+    def chain(start, request):
+        pending, changed = gr.State(None), gr.State(True)
+        (start.success(worker, request, [pending, message], concurrency_limit=1, concurrency_id="saved-comparison")
+         .then(apply, [pending] + controls + [applied, message], [applied, message, changed])
+         .then(render, [applied, changed], outputs)
+         .then(finish, controls + [applied, guard], [status, button], queue=False))
+
+    def begin_open(evt: gr.SelectData, *values):
+        if not evt.selected:
+            raise gr.Error("The Benchmark tab was closed.", visible=False, print_exception=False)
+        return begin(*values, initial=True)
+
+    inputs = controls + [applied, guard]
+    request, first_request = gr.State(None), gr.State(None)
+    chain(button.click(begin, inputs, [request, button, message, status], trigger_mode="once", queue=False), request)
+    chain(tab.select(begin_open, inputs, [first_request, button, message, status], trigger_mode="once", queue=False),
+          first_request)
     return {"draft": controls, "applied": applied, "run": button, "render": outputs, "submission": guard,
             "captured_request": request, "catalog": catalog}

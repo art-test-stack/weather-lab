@@ -266,7 +266,7 @@ def build() -> gr.Blocks:
                         smap = gr.Plot(show_label=False)
 
             # ---------------- benchmark
-            with gr.Tab("Benchmark", id="benchmark"):
+            with gr.Tab("Benchmark", id="benchmark") as benchmark_tab:
                 gr.Markdown("### ⚠️ DATA LOADING\n"
                             "Wait 30 seconds to 1 minute for the benchmark results to load on the page.\n\n"
                             "Once the data and plots have loaded, the page layout may not adjust correctly, "
@@ -275,7 +275,7 @@ def build() -> gr.Blocks:
                 sources, warnings = benchmark_sources.read_sources()
                 for warning in warnings:
                     gr.Markdown(f"Saved coverage unavailable: {warning}")
-                saved_panel = bench.build(sources, demo)
+                saved_panel = bench.build(sources, benchmark_tab)
 
         # ---------------- wiring
         # Draft controls, in DRAFT_KEYS order. Their edits only reach `draft_feedback` (never `applied`).

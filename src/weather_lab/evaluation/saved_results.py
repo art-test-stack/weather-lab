@@ -14,15 +14,20 @@ KEYS = ["case_id", "variable", "lead_h"]
 POINT_COLUMNS = (*KEYS, "station", "origin", "valid_time", "model", "point")
 
 
+def mae_summary(rows, models):
+    """Pair-weighted MAE per selected model from already matched errors."""
+    table = rows.groupby("model").agg(mae=("abs_err", "mean"), n=("abs_err", "size"),
+                                       n_cases=("case_id", "nunique"))
+    table = table.reindex(list(models))
+    table[["n", "n_cases"]] = table[["n", "n_cases"]].fillna(0).astype(int)
+    return table.sort_values("mae", kind="stable", na_position="last").reset_index()
+
+
 def annual_temperature(predictions, targets, cases, station="ALL", split=None, year=2026):
     """Pair-weighted temperature MAE for UTC forecast origins in one year, on common support."""
     origins = pd.to_datetime(cases.origin, utc=True)
     rows, support = matched(predictions, targets, cases[origins.dt.year.eq(year)], "t", station, split)
-    table = rows.groupby("model").agg(mae=("abs_err", "mean"), n=("abs_err", "size"),
-                                       n_cases=("case_id", "nunique"))
-    table = table.reindex(list(predictions))
-    table[["n", "n_cases"]] = table[["n", "n_cases"]].fillna(0).astype(int)
-    return table.sort_values("mae", kind="stable", na_position="last").reset_index(), support
+    return mae_summary(rows, predictions), support
 
 
 def release_errors(rows, date):
@@ -160,6 +165,11 @@ def window_mae(predictions, targets, cases, variable, station="ALL", split=None)
     Partial windows retain their pair count but never receive a full-window score.
     """
     rows, support = matched({"saved": predictions}, targets, cases, variable, station, split)
+    return summarize_windows(rows, support, cases, station, split)
+
+
+def summarize_windows(rows, support, cases, station, split):
+    """Summarize complete and partial windows from one system's matched errors."""
     windows = cases[cases.eligible].copy()
     if station != "ALL":
         windows = windows[windows.station.eq(station)]
@@ -171,9 +181,8 @@ def window_mae(predictions, targets, cases, variable, station="ALL", split=None)
     table["n"] = table.n.fillna(0).astype(int)
     table["complete"] = table.n.eq(48)
     table.loc[~table.complete, "mae"] = np.nan
-    support["complete_windows"] = int(table.complete.sum())
-    support["incomplete_windows"] = int((~table.complete).sum())
-    return table.sort_values(["origin", "station"]), support
+    return table.sort_values(["origin", "station"]), {
+        **support, "complete_windows": int(table.complete.sum()), "incomplete_windows": int((~table.complete).sum())}
 
 
 def one_forecast(predictions, targets, cases, case_id, variable, reference=None):
