@@ -15,12 +15,21 @@ import numpy as np
 import pandas as pd
 
 from weather_lab import features, models
-from weather_lab.common import ROOT, environment, git_revision, now_utc, read_json, sha256_file, sha256_text, write_json
+from weather_lab.common import (ROOT, environment, git_revision, now_utc, read_json, sha256_file, sha256_text,
+                                source_fingerprints, write_json)
 from weather_lab.scoring import score
 from weather_lab.forecast import QUANTILE_LEVELS, exploratory_inputs, qcol
 from weather_lab.forecast_config import ForecastConfig, build_adapter, check
 from weather_lab.predcache import make_key
 from weather_lab.suite import cases_from_manifest
+
+
+DEVELOPMENT_SOURCES = (
+    "arome", "arome_inputs", "common", "development", "evaluate", "features", "forecast",
+    "forecast_config", "models", "precision", "predcache", "scoring", "suite",
+)
+HOURLY_SOURCES = ("hourly_benchmark", "rag_arome_error", "rag_archive", "rag_index", "rag_store")
+RETRIEVAL_SOURCES = ("rag_adapters", "rag_archive", "rag_index", "rag_arome_error", "rag_store")
 
 
 def location() -> Path:
@@ -177,14 +186,9 @@ def run(source: Path, cfg: ForecastConfig, predict=predict_cases, progress=None,
         arome = pd.read_parquet(arome_path)
     coords = {s["id"]: (s["lat"], s["lon"]) for s in manifest["dataset"]["stations"]}
     ck = models.CHECKPOINTS[cfg.model]
-    code_files = [Path(__file__), Path(__file__).with_name("forecast.py"),
-                  Path(__file__).with_name("features.py"), Path(__file__).with_name("evaluate.py"),
-                  Path(__file__).with_name("forecast_config.py"), Path(__file__).with_name("arome_inputs.py"),
-                  Path(__file__).with_name("scoring.py")]
-    if cfg.precision != "native":
-        code_files.append(Path(__file__).with_name("precision.py"))
+    code_modules = list(DEVELOPMENT_SOURCES)
     if ck.family == "t0":
-        code_files.append(Path(__file__).with_name("t0_adapter.py"))
+        code_modules.append("t0_adapter")
     model_id = f"{ck.family}-dev {cfg.model} {cfg.prediction_target} {cfg.conditioning} " + sha256_text(
         json.dumps(cfg.as_dict(), sort_keys=True))[:8]
     if cfg.retrieval_method != "none":
@@ -204,13 +208,14 @@ def run(source: Path, cfg: ForecastConfig, predict=predict_cases, progress=None,
             raise ValueError("The error index requires archived AROME conditioning")
         adapter = build_adapter(cfg, model_id, index=index, batch_size=8,
                                 arome_fields=list(cfg.targets) if cfg.arome_mode else [])
-        code_files.extend(Path(__file__).with_name(n) for n in ("rag_adapters.py", "rag_index.py", "rag_arome_error.py"))
+        code_modules.extend(RETRIEVAL_SOURCES)
         if index.meta.get("policy") == "growing-historical-replay-v1":
-            code_files.append(Path(__file__).with_name("growing_rag.py"))
+            code_modules.append("growing_rag")
     else:
         adapter = build_adapter(cfg, model_id, arome_fields=[v for v in ("t", "pmer") if v in cfg.targets])
     if original.get("hourly_benchmark"):
-        code_files.append(Path(__file__).with_name("hourly_benchmark.py"))
+        code_modules.extend(HOURLY_SOURCES)
+    code_provenance = source_fingerprints(*code_modules)
     run_id = f"development-{now_utc().replace(':', '').replace('-', '')}-{uuid4().hex[:10]}"
     suite = f"development-{original['suite']}-{run_id.rsplit('-', 1)[-1]}"
     targets = pd.read_parquet(source / "targets.parquet")
@@ -364,7 +369,7 @@ def run(source: Path, cfg: ForecastConfig, predict=predict_cases, progress=None,
                    "hourly_benchmark": bool(original.get("hourly_benchmark")), "archive_id": original.get("archive_id"),
                    "adapter_version": adapter.ADAPTER_VERSION, "preprocessing_version": adapter.PREPROCESSING_VERSION,
                    "input_sha256": fingerprints, "case_info": case_info,
-                   "code_sha256": {p.name: sha256_file(p) for p in code_files},
+                   **code_provenance,
                    "files_sha256": {p.name: sha256_file(p) for p in out.iterdir() if p.is_file()},
                    "created_at": now_utc(), "code_revision": git_revision(), "systems": systems,
                    "data": data, "n_cases": len(cases), "n_eligible": len(eligible),

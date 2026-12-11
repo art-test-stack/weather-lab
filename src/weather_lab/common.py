@@ -9,6 +9,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pandas as pd
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+CODE_SHA256_VERSION = 2
 
 # Variables of the station benchmark: SYNOP mnemonic -> (display name, unit).
 VARIABLES: dict[str, tuple[str, str]] = {
@@ -92,6 +94,22 @@ def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
         while block := f.read(chunk):
             h.update(block)
     return h.hexdigest()
+
+
+def source_fingerprints(*modules: str) -> dict[str, Any]:
+    """Hash explicit Weather-Lab modules by their logical paths under src/."""
+    # The wheel preserves the package tree under src/, without the src directory itself.
+    source_dir = Path(__file__).resolve().parents[1]
+    files = set()
+    for name in modules:
+        module = f"{__package__}.{name}"
+        spec = find_spec(module)
+        path = Path(spec.origin).resolve() if spec and spec.origin else None
+        if path is None or not path.is_relative_to(source_dir) or path.suffix != ".py" or not path.is_file():
+            raise ValueError(f"Cannot fingerprint Weather-Lab source for {module}")
+        files.add(path)
+    return {"code_sha256_version": CODE_SHA256_VERSION,
+            "code_sha256": {f"src/{p.relative_to(source_dir).as_posix()}": sha256_file(p) for p in sorted(files)}}
 
 
 def sha256_text(text: str) -> str:

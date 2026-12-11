@@ -11,8 +11,8 @@ import numpy as np
 import pandas as pd
 
 from weather_lab.arome_inputs import choose_arome
-from weather_lab.common import git_revision, now_utc, sha256_file, sha256_text, ts, write_json
-from weather_lab.development import predict_cases
+from weather_lab.common import git_revision, now_utc, sha256_file, sha256_text, source_fingerprints, ts, write_json
+from weather_lab.development import DEVELOPMENT_SOURCES, RETRIEVAL_SOURCES, predict_cases
 from weather_lab.forecast import CaseBatch, ForecastBatch
 from weather_lab.forecast_config import ForecastConfig, build_adapter
 from weather_lab.rag_adapters import Analog
@@ -77,6 +77,8 @@ def run(index_id: str, cfg: dict, horizon_h: int, store: Store | None = None,
             ident = f"{name.lower()}-rag-{method}" if method else name.lower()
             adapters.append(build_adapter(request, ident, index=index if method else None,
                                           batch_size=8, arome_fields=[]))
+    native_sources = ("t0_adapter",) if any(a.family == "t0" for a in adapters) else ()
+    code_provenance = source_fingerprints("rag_evaluate", *DEVELOPMENT_SOURCES, *RETRIEVAL_SOURCES, *native_sources)
     model_ids = ["persistence", "arome-raw"] + [a.id for a in adapters]
     origins = pd.date_range(start if cfg["evaluation"].get("stride_hours") == 1 else start + pd.Timedelta(hours=cfg["origin_hour_utc"]),
                             end, freq="h" if cfg["evaluation"].get("stride_hours") == 1 else "D", inclusive="left")
@@ -200,8 +202,7 @@ def run(index_id: str, cfg: dict, horizon_h: int, store: Store | None = None,
                    "wall_s": time.perf_counter() - started, "requested_cases": len(cases),
                    "cases_with_context": len(batches), "observation_availability": cfg["observation_availability"],
                    "runtime_versions": versions,
-                   "code_sha256": {p.name: sha256_file(p) for p in [*Path(__file__).parent.glob("rag*.py"),
-                       *(Path(__file__).with_name(n) for n in ("forecast_config.py", "forecast.py", "arome_inputs.py", "development.py"))]},
+                   **code_provenance,
                    "observation_delay_hours": delay, "selection": "predeclared pilot; no tuning on 2026 outcomes",
                    "comparison": "rank only all_systems_common; paired_vs_arome supports can differ",
                    "data_sha256": {p.name: sha256_file(p) for p in archive.glob("*.parquet")}})
