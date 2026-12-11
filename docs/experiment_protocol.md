@@ -142,6 +142,18 @@ the retrieval index IDs. The historical growing indexes keep the original parent
 New windows can enter the search only after their full continuation and delay, strictly before the query
 cutoff. The frozen parent and extension IDs in the matrix remain fixed.
 
+### Execution provenance
+
+Creating a new matrix execution plan requires a Weather-Lab Git source checkout, including
+`uv.lock`. New source fingerprints record explicit source paths relative to the repository
+under `code_sha256` with `code_sha256_version: 2`. Matrix resume compares the entire plan, including
+the source revision and hashes, lockfile, resolved configurations, checkpoints and runtime.
+Each newly completed matrix run records the digest of its complete plan, including the source
+and index artifact IDs. Resume rejects runs from other plans even when the forecast configuration
+matches. Keep the original plan with its runs. A basename-based plan resumes in its matching historical
+checkout and runtime. Use a fresh output directory for a plan made with different sources or settings.
+Saved comparison and rescoring use the stored forecasts and do not require the inference checkout.
+
 ### Verify the saved comparison
 
 Make the original `hourly-2026-v3` catalog and the pinned late source suite available in the checkout

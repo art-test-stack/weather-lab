@@ -9,10 +9,10 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-from weather_lab.common import ROOT, read_json, sha256_file, write_json
+from weather_lab.common import ROOT, git_revision, read_json, source_fingerprints, write_json
 from weather_lab.forecast import hourly_inputs
 from weather_lab.rag_archive import issued_forecasts, observations
-from weather_lab.rag_arome_error import ErrorIndex, make_batch, vector
+from weather_lab.rag_arome_error import INDEX_SOURCES, ErrorIndex, make_batch, vector
 from weather_lab.rag_index import Index, METHODS, embedding, load_index
 from weather_lab.rag_store import Store
 
@@ -22,6 +22,7 @@ DESTINATION = ROOT / "data/evidence/growing-rag"
 
 def build(obs, issued, parent_path, *, destination=None):
     """Extend the immutable parent from versioned historical station and issued-run tables."""
+    code_provenance = source_fingerprints("growing_rag", *INDEX_SOURCES)
     parent = load_index(Path(parent_path))
     destination = destination or Store(root=DESTINATION)
     if not destination.local_only:
@@ -101,7 +102,7 @@ def build(obs, issued, parent_path, *, destination=None):
             "new_windows": len(windows), "source_records": sources, "exclusions": exclusions,
             "observation_availability": f"Historical assumption: validity plus {delay} hours; original revisions unavailable",
             "forecast_availability": "Retained named-run source evidence or explicitly labelled source assumptions",
-            "builder_sha256": sha256_file(Path(__file__))})
+            "code_revision": git_revision(), **code_provenance})
         return destination.put("indexes", out)
 
 

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from weather_lab.arome_inputs import build_arome_inputs, choose_arome
-from weather_lab.common import ROOT, read_json, sha256_file, ts, write_json
+from weather_lab.common import ROOT, git_revision, read_json, source_fingerprints, ts, write_json
 from weather_lab.forecast import hourly_inputs
 from weather_lab.rag_archive import issued_forecasts, observations
 from weather_lab.rag_index import Index, METHODS
@@ -17,6 +17,7 @@ from weather_lab.rag_store import Store
 
 KIND = "arome_error"
 VERSION = 1
+INDEX_SOURCES = ("arome_inputs", "common", "forecast", "rag_archive", "rag_arome_error", "rag_index", "rag_store")
 
 
 def make_batch(obs, issued, case, variables, context_hours, horizon_hours, delay, product):
@@ -52,6 +53,7 @@ def vector(batch, scale, query_hours, forecast_hours, delay, method):
 
 
 def build(archive_id, cfg, store=None):
+    code_provenance = source_fingerprints(*INDEX_SOURCES)
     store = store or Store()
     archive = store.get("archives", archive_id)
     variables, product = cfg["variables"], cfg["product"]
@@ -129,7 +131,7 @@ def build(archive_id, cfg, store=None):
                    "retrieval": rule, "scale": scale.tolist(), "windows": len(rows), "configuration": cfg,
                    "scale_fit": "pre-2026 station observation standard deviations; no 2026 outcomes in scaling",
                    "payload": "verified observation-minus-issued-AROME errors as native known covariates",
-                   "builder_sha256": sha256_file(Path(__file__)),
+                   "code_revision": git_revision(), **code_provenance,
                    "missing": "weighted finite historical errors; steps absent in every neighbor remain NaN",
                    "eligibility": "same station/product; full verification plus delay strictly before query decision",
                    "gaps": gaps, "local_fine_tuning": "none"})
