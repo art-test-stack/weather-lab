@@ -77,9 +77,7 @@ fsspec==2026.9.0
     #   huggingface-hub
     #   torch
 gradio==6.30.0
-    # via
-    #   spaces
-    #   weather-lab
+    # via weather-lab
 gradio-client==2.7.2
     # via
     #   gradio
@@ -265,9 +263,7 @@ referencing==0.37.0
     #   jsonschema
     #   jsonschema-specifications
 requests==2.34.2
-    # via
-    #   spaces
-    #   weather-lab
+    # via weather-lab
 rich==15.0.0
     # via typer
 rotary-embedding-torch==0.9.1
@@ -290,7 +286,7 @@ shellingham==1.5.4
     # via typer
 six==1.17.0
     # via python-dateutil
-spaces==0.51.3
+spaces==0.52.1
     # via weather-lab
 sse-starlette==3.5.1
     # via mcp
