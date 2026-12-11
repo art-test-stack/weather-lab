@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from weather_lab.evaluation.saved_results import release_errors
+from weather_lab_app.benchmark import render_release
 from weather_lab_app.labels import MODEL_RELEASE_DATES
 from weather_lab_app.plots import correction_gains, forecast_windows, mark_model_releases
 
@@ -29,6 +30,16 @@ def test_release_markers_group_only_visible_date_series():
     fig = go.Figure(go.Scatter(x=["2026-10-14"], y=[1.], legendgroup="t0"))
     mark_model_releases(fig, dates, models)
     assert [s.x0 for s in fig.layout.shapes] == ["2026-10-13"]
+
+
+def test_release_metrics_serialize_pressure_scores_without_float32_tails():
+    import gradio as gr
+
+    scores = tuple(np.float32(x) for x in (3.0953, 3.6713, 4.4968, 5.274))
+    rows = [("Timestral-209M", "2026-10-15", *scores, 330624, 58995)]
+    _, table = render_release({"draft": {"variable": "pmer", "cohort": "available"}, "release_table": rows})
+    rendered = gr.Dataframe(interactive=False).postprocess(table)
+    assert rendered.data[0][2:] == [3.0953, 3.6713, 4.4968, 5.274, 330624, 58995]
 
 
 def test_window_plots_show_scores_at_isolated_origins_without_bridging_gaps():

@@ -39,6 +39,25 @@ def test_cumulative_rmse_carries_across_leads_without_new_pairs():
     assert through.loc[("a", 3), "rmse"] == np.sqrt(12.5)
 
 
+def test_calendar_keeps_the_year_and_reports_common_support_even_when_empty():
+    origin = pd.Timestamp("2026-04-02T00:00Z")
+    rows = pd.DataFrame({"model": ["a", "arome-raw"], "case_id": ["x", "x"],
+                         "variable": ["t", "t"], "lead_h": [1, 1], "origin": [origin, origin],
+                         "valid_time": [origin + pd.Timedelta(hours=1)] * 2, "abs_err": [1., 2.]})
+    draft = benchmark.defaults({}, "validation") | {"selected": ["a"]}
+    applied = {"draft": draft, "rows": rows, "names": {"a": "A", "arome-raw": "AROME"}, "styles": {},
+               "releases": {}, "checkpoint_names": {}}
+    for data, expected in ((rows, 1), (rows.iloc[:0], 0)):
+        _, daily, monthly, hourly, detail = benchmark.render_calendar({**applied, "rows": data})
+        assert daily.layout.xaxis.range == (pd.Timestamp("2026-01-01T00:00Z"), pd.Timestamp("2026-12-31T00:00Z"))
+        for trace in (*daily.data, *hourly.data):
+            assert trace.connectgaps is False
+            assert sum(row[0] for row in trace.customdata) == expected
+            assert np.isfinite(trace.y).sum() == expected
+        assert list(monthly.groupby("model")["Common observed pairs"].sum()) == [expected, expected]
+        assert list(detail.groupby(["model", "period"])["Common observed pairs"].sum()) == [expected] * 6
+
+
 def test_published_catalog_filters_suites_and_stages_only_selected_outputs(tmp_path, monkeypatch):
     source_files = {}
     descriptors = {}

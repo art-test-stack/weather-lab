@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from weather_lab.common import ROOT, sha256_text
-from weather_lab.evaluation.catalog import EVIDENCE_SUITES, configuration, saved_configurations
+from weather_lab.common import ROOT, read_json, sha256_text
+from weather_lab.evaluation.catalog import EVIDENCE_SUITES, _bucket_file, configuration, saved_configurations
 from weather_lab.evaluation.saved_results import KEYS, POINT_COLUMNS
 from weather_lab.models.registry import CHECKPOINTS
 from weather_lab_app import results
@@ -15,6 +15,7 @@ from weather_lab_app import results
 HISTORICAL = "hourly-2026-v3"
 SUITES = (HISTORICAL, *EVIDENCE_SUITES)
 AROME_COLUMNS = (*POINT_COLUMNS, "arome_run", "arome_available_at")
+PR4_EVIDENCE = "d4cf59585138a3e5e475134fbfa0ef0bf45807dfd48676b2d61df3396f5e52b4"
 
 
 def source_identity(run):
@@ -107,11 +108,33 @@ def verify_part(source, path, record):
     return part
 
 
+def continuation_matrix(source):
+    """Read the three frozen continuation summaries from the published evidence."""
+    from weather_lab.storage.locations import load_bootstrap_config
+
+    prefix = f"evidence/pr4/v1/{PR4_EVIDENCE}"
+    cache = results.ROOT / "data/cache/benchmark-evidence" / PR4_EVIDENCE
+    mounts = load_bootstrap_config()["bootstrap"]["snapshot"].get("mounts") or {}
+    manifest = read_json(_bucket_file({"path": "manifest.json", "sha256": PR4_EVIDENCE,
+                                     "bucket_path": f"{prefix}/manifest.json"}, cache, mounts))
+    entries = {item["path"]: item for item in manifest["files"]}
+    directory = "runs/post-benchmark-2026-mps-batch8-v1/comparisons"
+    paths = []
+    for name in ("provenance.json", "shared_arome_metrics.csv", "common_support.parquet"):
+        entry = entries[f"{directory}/{name}"]
+        paths.append(_bucket_file({**entry, "bucket_path": entry.get("bucket_path") or
+                                  f"{prefix}/{entry['bundle_path']}"}, cache, mounts))
+    receipt, scores, support = results.read_matrix_files(*paths)
+    spec = yaml.safe_load((ROOT / "benchmarks/specs/hourly-post-benchmark-2026-v1.yaml").read_text())
+    if (receipt["suite"] != source.suite or receipt["source_artifact"] != spec["artifact_id"]
+            or source_identity(source)[0] != spec["files_sha256"]["manifest.json"]):
+        raise ValueError("Frozen continuation matrix belongs to a different source suite")
+    return receipt, scores, support
+
+
 def read_reference(source, available, catalogue, variable):
     if source.suite == HISTORICAL:
         path = source.path / "arome_reference.parquet"
-        from weather_lab.common import read_json
-
         if results._sha256(path) != read_json(source.path / "artifact.json")["files_sha256"][path.name]:
             raise ValueError("Historical AROME reference checksum differs")
         return results._parquet(path, AROME_COLUMNS, (("variable", "==", variable),))

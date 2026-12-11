@@ -234,19 +234,19 @@ def evidence_anchor(suite: str) -> Run | None:
 
 
 @lru_cache(maxsize=4)
-def _matrix_files(directory: Path):
+def read_matrix_files(provenance_path: Path, scores_path: Path, support_path: Path):
     """Verify and cache the small frozen comparison files, never read model predictions."""
     from weather_lab.common import sha256_file
 
-    record = read_json(directory / "provenance.json")
-    for filename, key in (("shared_arome_metrics.csv", "scores_sha256"), ("common_support.parquet", "support_sha256")):
-        if sha256_file(directory / filename) != record[key]:
-            raise ValueError(f"Frozen matrix checksum differs: {filename}")
-    scores = pd.read_csv(directory / "shared_arome_metrics.csv", dtype={"station": str},
+    record = read_json(provenance_path)
+    for path, key in ((scores_path, "scores_sha256"), (support_path, "support_sha256")):
+        if sha256_file(path) != record[key]:
+            raise ValueError(f"Frozen matrix checksum differs: {path.name}")
+    scores = pd.read_csv(scores_path, dtype={"station": str},
                          usecols=["split", "model", "variable", "station", "season", "lead_h", "mae", "n", "support_sha256"])
     if not scores.support_sha256.eq(record["support_sha256"]).all():
         raise ValueError("Frozen matrix scores refer to different common support")
-    return record, scores, _parquet(directory / "common_support.parquet")
+    return record, scores, _parquet(support_path)
 
 
 def saved_matrix(suite: str, catalog: dict):
@@ -270,7 +270,8 @@ def saved_matrix(suite: str, catalog: dict):
     if not candidates:
         return None
     _, directory, paths = max(candidates, key=lambda c: c[0])
-    record, scores, support = _matrix_files(directory)
+    record, scores, support = read_matrix_files(directory / "provenance.json",
+        directory / "shared_arome_metrics.csv", directory / "common_support.parquet")
     for name, path in paths.items():
         if path and _sha256(Path(path) / "run.json") != record["configurations"][name]["run_json_sha256"]:
             raise ValueError("Frozen matrix configuration differs from installed run provenance")

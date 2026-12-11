@@ -152,8 +152,13 @@ its own suite and target digests. A configuration continues under one label only
 configuration, checkpoint and adapter/preprocessing versions agree. The two parent-to-growing index
 substitutions declared in the continuation recipe are the only retrieval identity changes allowed.
 The frozen matrices and their checksums remain independent of this descriptive view.
+The all-configuration table weights the two frozen matrix MAEs by their common observed
+pair counts, separately for temperature and pressure. The week-of-7-December runs remain
+selectable in the comparison and sit outside the shared 39-configuration matrix support.
 
-Calendar curves retain the available coverage of each configuration. The horizon table separately
+Daily, monthly and hour-of-day MAE use observed station–origin–lead–variable pairs shared by all
+selected forecasts, including raw AROME in the AROME-paired cohort. The calendar retains January
+through December with gaps and zero counts where there are no shared pairs. The horizon table also
 uses the intersection of selected forecasts and observations. Pair with issued AROME to get model
 and raw AROME release metrics on the same saved pairs for each selected configuration. The release
 boundaries are 2026-10-13 for t0-gamma and 2026-10-15 for Timestral-28M and Timestral-209M.
