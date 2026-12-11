@@ -142,6 +142,25 @@ the retrieval index IDs. The historical growing indexes keep the original parent
 New windows can enter the search only after their full continuation and delay, strictly before the query
 cutoff. The frozen parent and extension IDs in the matrix remain fixed.
 
+### Saved 2026 Benchmark view
+
+The app reads the original hourly suite, its continuation, and the published December 7–10 replay
+on one UTC timeline. Each keeps its saved station–origin cases and target availability, including
+the December replay's distinct verification end. The view requires the same stations, variables,
+hourly lead grid, three-hour replay delay and AROME product. Each selected result is checked against
+its own suite and target digests. A configuration continues under one label only when the recorded
+configuration, checkpoint and adapter/preprocessing versions agree. The two parent-to-growing index
+substitutions declared in the continuation recipe are the only retrieval identity changes allowed.
+The frozen matrices and their checksums remain independent of this descriptive view.
+
+Calendar curves retain the available coverage of each configuration. The horizon table separately
+uses the intersection of selected forecasts and observations. Pair with issued AROME to get model
+and raw AROME release metrics on the same saved pairs for each selected configuration. The release
+boundaries are 2026-10-13 for t0-gamma and 2026-10-15 for Timestral-28M and Timestral-209M.
+Before means forecast origin earlier than midnight UTC on that date. After includes that date.
+The table gives each observed forecast pair equal weight and computes RMSE from squared errors.
+Public release dates do not establish training-data cutoffs.
+
 ### Execution provenance
 
 Creating a new matrix execution plan requires a Weather-Lab Git source checkout, including

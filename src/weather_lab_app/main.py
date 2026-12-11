@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from weather_lab_app import zerogpu, plots, forecast_state as forecast, forecast_view as view, benchmark as bench, results
+from weather_lab_app import zerogpu, plots, forecast_state as forecast, forecast_view as view, benchmark as bench, benchmark_sources, results
 
 import sys
 from pathlib import Path
@@ -272,39 +272,10 @@ def build() -> gr.Blocks:
                             "Once the data and plots have loaded, the page layout may not adjust correctly, "
                             "preventing you from scrolling to the bottom. To fix this, open and close a "
                             "drop-down menu, such as one below a plot.", elem_classes="benchmark-loading")
-                benchmark_suite = "hourly-2026-v3"
-                saved_panels = {}
-                with gr.Tabs():
-                    with gr.Tab("April–October 2026"):
-                        if benchmark_suite in results.RUNS:
-                            saved_panels[benchmark_suite] = bench.build(
-                                benchmark_suite, results.RUNS[benchmark_suite], demo)
-                        else:
-                            gr.Markdown("The historical saved benchmark is unavailable in this deployment.")
-                    for suite, title in (
-                        (saved_catalog.EVIDENCE_SUITES[0], "October–December 2026"),
-                        (saved_catalog.EVIDENCE_SUITES[1], "December week 7"),
-                    ):
-                        with gr.Tab(title):
-                            try:
-                                run = results.evidence_anchor(suite)
-                                if run is not None:
-                                    catalog = results.saved_configurations(suite)
-                                    cases = run.cases()
-                                    origins = cases.origin
-                                    gr.Markdown(f"**{len(catalog)} saved configurations · development results · "
-                                                f"forecast origins {origins.min():%Y-%m-%d %H:%M}–"
-                                                f"{origins.max():%Y-%m-%d %H:%M} UTC.** "
-                                                "Coverage varies by configuration; MAE and RMSE comparisons use the "
-                                                "matched support shown below. Forecasts are read from saved artifacts; "
-                                                "no inference is run.")
-                            except Exception as exc:
-                                run = None
-                                gr.Markdown(f"Published results could not be read: {type(exc).__name__}: {exc}")
-                            if run is not None:
-                                saved_panels[suite] = bench.build(suite, run, demo, autoload=False)
-                            elif suite not in saved_panels:
-                                gr.Markdown("No compatible published runs were discovered for this period.")
+                sources, warnings = benchmark_sources.read_sources()
+                for warning in warnings:
+                    gr.Markdown(f"Saved coverage unavailable: {warning}")
+                saved_panel = bench.build(sources, demo)
 
         # ---------------- wiring
         # Draft controls, in DRAFT_KEYS order. Their edits only reach `draft_feedback` (never `applied`).
@@ -347,7 +318,7 @@ def build() -> gr.Blocks:
         # handles for tests (event-graph checks): the draft controls and the applied outputs
         demo.wl = {"draft": draft_in, "applied": applied, "run": e_btn, "render": render_out, "status": status,
                    "submission": submission, "captured_request": captured_request,
-                   "saved_benchmark": saved_panels,
+                   "saved_benchmark": saved_panel,
                    "advanced": [resid_vars, atmos_fields, tend_lags, systems, band, err_mode, show_old]}
     return demo
 

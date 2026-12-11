@@ -282,19 +282,36 @@ def calendar_errors(table: pd.DataFrame, variable: str, period: str, clock: str,
     return fig
 
 
+def mark_model_releases(fig: go.Figure, releases: dict[str, str], models: dict[str, str]) -> None:
+    """Mark release dates of model traces with visible scores on the date axis."""
+    dates: dict[str, set[str]] = {}
+    for trace in fig.data:
+        key = trace.legendgroup
+        if key in releases and pd.Series(trace.y).notna().any():
+            dates.setdefault(releases[key], set()).add(models[key])
+    for index, (day, names) in enumerate(sorted(dates.items())):
+        left = index % 2 == 0
+        fig.add_vline(x=day, line_color=INK2, line_dash="dot", line_width=1)
+        fig.add_annotation(x=day, y=0.98 if left else 0.86, xref="x", yref="paper", showarrow=False,
+                           xanchor="right" if left else "left", xshift=-5 if left else 5,
+                           yanchor="top", align="right" if left else "left", bgcolor=SURFACE,
+                           text=" / ".join(sorted(names)) + f"<br>Released {day}")
+
+
 def forecast_windows(table: pd.DataFrame, variable: str, names: dict | None = None,
                      styles: dict | None = None) -> go.Figure:
     """One line per system: equal-location means of complete windows at each origin."""
     complete = table[table.complete]
     if complete.empty:
         return _empty("No complete saved 48-hour windows with all 48 observed pairs")
+    origins = pd.date_range(table.origin.min(), table.origin.max(), freq="h")
     fig = go.Figure()
     for model, model_rows in complete.groupby("model", sort=False):
         color, dash, width = (styles or {}).get(model, model_style(model))
         name = (names or {}).get(model, model_name(model))
         group = model_rows.groupby("origin", sort=True).agg(
-            mae=("mae", "mean"), locations=("station", "nunique"), pairs=("n", "sum")).reset_index()
-        fig.add_trace(go.Scatter(x=group.origin, y=group.mae, mode="lines", name=name, legendgroup=model,
+            mae=("mae", "mean"), locations=("station", "nunique"), pairs=("n", "sum")).reindex(origins)
+        fig.add_trace(go.Scatter(x=group.index, y=group.mae, mode="lines", name=name, legendgroup=model,
             line={"color": color, "dash": dash, "width": width}, connectgaps=False,
             customdata=list(zip(group.locations, group.pairs)),
             hovertemplate="Origin %{x}<br>Mean location 48-hour MAE %{y:.3f} " + unit(variable)
@@ -319,13 +336,14 @@ def correction_gains(table: pd.DataFrame, corrected: list[str], variable: str,
         return _empty(message), _empty(message)
     paired["gain"] = paired.arome_mae - paired.mae
     signed, absolute = go.Figure(), go.Figure()
+    origins = pd.date_range(table.origin.min(), table.origin.max(), freq="h")
     for model, rows in paired.groupby("model", sort=False):
-        group = rows.groupby("origin", sort=True).agg(gain=("gain", "mean"), locations=("station", "nunique")).reset_index()
+        group = rows.groupby("origin", sort=True).agg(gain=("gain", "mean"), locations=("station", "nunique")).reindex(origins)
         color, dash, width = (styles or {}).get(model, model_style(model))
         name = (names or {}).get(model, model_name(model))
         for fig, magnitude in ((signed, False), (absolute, True)):
             label = "|Gain|" if magnitude else "Gain"
-            fig.add_trace(go.Scatter(x=group.origin, y=group.gain.abs() if magnitude else group.gain,
+            fig.add_trace(go.Scatter(x=group.index, y=group.gain.abs() if magnitude else group.gain,
                 mode="lines", name=name, legendgroup=model, connectgaps=False,
                 line={"color": color, "dash": dash, "width": width}, customdata=group.locations,
                 hovertemplate="Origin %{x}<br>" + label + " %{y:.3f} " + unit(variable)
