@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from weather_lab.arome import FIELDS, _grid, _messages, haversine_km, nearest_index
+from weather_lab.data.arome import FIELDS, _grid, _messages, haversine_km, nearest_index
 from weather_lab.common import ROOT, read_json, sha256_file, write_json
 from weather_lab.practical import PROTOCOL, period_cases, save_outputs
 

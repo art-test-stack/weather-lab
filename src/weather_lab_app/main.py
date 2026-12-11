@@ -9,7 +9,8 @@ from pathlib import Path
 import gradio as gr
 from weather_lab_app.labels import DEFAULT_EXPERIMENT
 from weather_lab_app.results import available_runs, calendar_value, calendar_info, hourly_exploration
-from weather_lab import development, features as FEATS
+from weather_lab.evaluation import catalog as saved_catalog
+from weather_lab import features as FEATS
 from weather_lab.forecast_config import PREDICTION_TARGETS
 
 
@@ -17,7 +18,8 @@ def startup_bootstrap() -> dict | None:
     """Fetch/verify required artifacts before building the UI (idempotent; reuses the cache)."""
     import os
 
-    from weather_lab.bootstrap import BootstrapError, bootstrap
+    from weather_lab.storage.locations import BootstrapError
+    from weather_lab.bootstrap import bootstrap
 
     if os.environ.get("WEATHER_LAB_BOOTSTRAP", "on") == "off":
         return None
@@ -106,7 +108,8 @@ def failure_ui(state: dict) -> gr.Blocks:
     import os
     import threading
 
-    from weather_lab.bootstrap import BootstrapError, bootstrap, summarize_failure
+    from weather_lab.storage.locations import BootstrapError
+    from weather_lab.bootstrap import bootstrap, summarize_failure
 
     def retry(progress=gr.Progress()):
         try:
@@ -194,7 +197,7 @@ def build() -> gr.Blocks:
                                         label="Model (checkpoint)", scale=3, min_width=230)
                     method = gr.Radio([(label, key) for key, label in PREDICTION_TARGETS.items()],
                                       value=d0["prediction_target"], label="Forecast method")
-                    from weather_lab.rag_store import Store
+                    from weather_lab.storage.artifacts import Store
 
                     with gr.Row():
                         retrieval = gr.Radio([("None", "none"), ("RAG · levels", "level"), ("RAG · shape", "shape")],
@@ -279,8 +282,8 @@ def build() -> gr.Blocks:
                         else:
                             gr.Markdown("The historical saved benchmark is unavailable in this deployment.")
                     for suite, title in (
-                        (development.EVIDENCE_SUITES[0], "October–December 2026"),
-                        (development.EVIDENCE_SUITES[1], "December week 7"),
+                        (saved_catalog.EVIDENCE_SUITES[0], "October–December 2026"),
+                        (saved_catalog.EVIDENCE_SUITES[1], "December week 7"),
                     ):
                         with gr.Tab(title):
                             try:
@@ -354,8 +357,8 @@ def init(run_bootstrap: bool = True) -> gr.Blocks:
     global BOOT, DEFAULT_SUITE
     BOOT = startup_bootstrap() if run_bootstrap else None
     results.RUNS = available_runs()
-    from weather_lab.hourly_benchmark import configuration
-    from weather_lab.rag_store import Store
+    from weather_lab.evaluation.hourly import configuration
+    from weather_lab.storage.artifacts import Store
     from weather_lab_app.results import load_run
 
     annual = configuration()
@@ -374,7 +377,7 @@ def main() -> None:
         theme=gr.themes.Soft(primary_hue="blue", neutral_hue="stone", font=plots.FONT.split(", ")),
         css=CSS,
         allowed_paths=[str(r.path) for r in results.RUNS.values() if r.run.get("hourly_benchmark")]
-                      + [str(development.location())])
+                      + [str(saved_catalog.location())])
 
 
 if __name__ == "__main__":

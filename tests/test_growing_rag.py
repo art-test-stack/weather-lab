@@ -6,11 +6,11 @@ import pandas as pd
 import pytest
 
 from weather_lab.common import ROOT, read_json, sha256_file
-from weather_lab.forecast import hourly_inputs
-from weather_lab.growing_rag import build, GrowingIndex, POLICY
-from weather_lab.rag_arome_error import make_batch
-from weather_lab.rag_index import load_index, METHODS
-from weather_lab.rag_store import Store
+from weather_lab.data.inputs import hourly_inputs
+from weather_lab.rag.growing import build, GrowingIndex, POLICY
+from weather_lab.data.inputs import make_batch
+from weather_lab.rag.index import load_index, METHODS
+from weather_lab.storage.artifacts import Store
 from rag_fixtures import parent_index, PRODUCT
 
 
@@ -66,7 +66,7 @@ def test_growing_memory_preserves_rules_and_excludes_future_outcomes(tmp_path, k
     assert index.meta["policy"] == POLICY
     evidence = index.meta["growing_evidence"]
     assert evidence["code_sha256_version"] == 2
-    for name in ("growing_rag.py", "rag_arome_error.py", "rag_index.py"):
+    for name in ("rag/growing.py", "rag/arome_error.py", "rag/index.py", "data/inputs.py"):
         source = f"src/weather_lab/{name}"
         assert evidence["code_sha256"][source] == sha256_file(ROOT / source)
     assert index.meta["retrieval"] == parent.meta["retrieval"]

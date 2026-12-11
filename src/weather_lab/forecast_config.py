@@ -50,7 +50,7 @@ class ForecastConfig:
             raise ValueError(f"forecast method must be one of {list(PREDICTION_TARGETS)}")
         if kw.get("retrieval_method", "none") not in ("none", "level", "shape"):
             raise ValueError("retrieval method must be none, level or shape")
-        from weather_lab.precision import describe as precision_description
+        from weather_lab.models.precision import describe as precision_description
         precision_description(kw.get("precision", "native"))
         spec = feats.normalize(features)
         return cls(model, conditioning, tuple((n, tuple(sorted(p.items()))) for n, p in spec.items()), **kw)
@@ -81,7 +81,7 @@ class ForecastConfig:
             result.update(retrieval_method=self.retrieval_method, retrieval_index=self.retrieval_index,
                           observation_delay_hours=3)
         if self.precision != "native":
-            from weather_lab.precision import describe
+            from weather_lab.models.precision import describe
             result["precision"] = describe(self.precision)
         return result
 
@@ -90,20 +90,20 @@ def build_adapter(cfg: ForecastConfig, model_id: str, variables: list[str] | Non
     """Construct a native or retrieved adapter; callers verify index storage and allocate devices."""
     if cfg.retrieval_method != "none" and index is None:
         raise ValueError("Hourly RAG requires the verified index/archive path in rag_forecast.forecast")
-    from weather_lab.forecast import Timestral
-    from weather_lab.models import resolve
+    from weather_lab.models.timestral import Timestral
+    from weather_lab.models.registry import resolve
 
     checkpoint = resolve(cfg.model, runtime.pop("revision", None))
     if checkpoint.family == "timestral":
         constructor = Timestral
     elif checkpoint.family == "t0":
-        from weather_lab.t0_adapter import T0
+        from weather_lab.models.t0 import T0
 
         constructor = T0
     else:
         raise ValueError(f"No adapter for checkpoint family {checkpoint.family!r}")
     if cfg.retrieval_method != "none":
-        from weather_lab.rag_adapters import RetrievedTimestral, RetrievedT0
+        from weather_lab.rag.covariates import RetrievedTimestral, RetrievedT0
 
         if (index.ident != cfg.retrieval_index or index.meta["variables"] != list(cfg.targets)
                 or index.meta["context_hours"] != cfg.context_days * 24):
@@ -129,7 +129,7 @@ def from_system(record: dict, horizon_h: int, step_hours: int = 3) -> ForecastCo
     None for non-Timestral systems or when a needed parameter was not recorded (nothing is assumed).
     Feature parameters absent from older records are the group defaults of the recorded version.
     """
-    from weather_lab.models import CHECKPOINTS
+    from weather_lab.models.registry import CHECKPOINTS
 
     if (record.get("input_alignment") or {}).get("observation_delay_hours", 0):
         return None  # the explorer's zero-delay inputs cannot reproduce delayed replay
@@ -145,7 +145,7 @@ def from_system(record: dict, horizon_h: int, step_hours: int = 3) -> ForecastCo
     if any(versions.get(f, 1) != feats.GROUPS[f].version for f in p.get("features", [])):
         return None                               # a different feature version: not this configuration
     precision = p.get("precision", {})
-    from weather_lab.precision import VERSION as precision_version
+    from weather_lab.models.precision import VERSION as precision_version
     if precision and precision.get("version") != precision_version:
         return None
     spec = {f: (p.get("feature_params") or {}).get(f, {}) for f in p.get("features", [])}
@@ -189,7 +189,7 @@ class Availability:
 def check(cfg: ForecastConfig, data: Availability | None = None, max_horizon_h: int = 120,
           context_range: tuple[int, int] = (7, 90)) -> list[Issue]:
     """Every reason `cfg` cannot run (empty list: it can). `data=None` checks capabilities only."""
-    from weather_lab.models import CHECKPOINTS, FAMILIES
+    from weather_lab.models.registry import CHECKPOINTS, FAMILIES
 
     out: list[Issue] = []
     ck = CHECKPOINTS.get(cfg.model)

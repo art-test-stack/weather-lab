@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from weather_lab import development
-from weather_lab.saved_results import horizon
+from weather_lab.evaluation import catalog
+from weather_lab.evaluation.saved_results import horizon
 from weather_lab_app import benchmark
 
 
@@ -74,19 +74,19 @@ def test_published_catalog_filters_suites_and_stages_only_selected_outputs(tmp_p
     manifest_path.write_text(json.dumps(release, sort_keys=True))
     release_id = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
 
-    monkeypatch.setattr(development, "ROOT", tmp_path / "cache-root")
-    monkeypatch.setattr(development, "EVIDENCE_RELEASE", release_id)
-    monkeypatch.setattr(development, "EVIDENCE_PREFIX", f"evidence/{release_id}")
-    monkeypatch.setattr(development, "_evidence_catalog", development._evidence_catalog.__wrapped__)
+    monkeypatch.setattr(catalog, "ROOT", tmp_path / "cache-root")
+    monkeypatch.setattr(catalog, "EVIDENCE_RELEASE", release_id)
+    monkeypatch.setattr(catalog, "EVIDENCE_PREFIX", f"evidence/{release_id}")
+    monkeypatch.setattr(catalog, "_evidence_catalog", catalog._evidence_catalog.__wrapped__)
 
     def resolve(entry, cache, mounts):
         if entry.get("path") == "manifest.json":
             return manifest_path
         return source_files[entry["path"]]
 
-    monkeypatch.setattr(development, "_bucket_file", resolve)
-    continuation = development._evidence_catalog("hourly-post-benchmark-2026-v1")
-    week7 = development._evidence_catalog("hourly-december-week7-2026-v1")
+    monkeypatch.setattr(catalog, "_bucket_file", resolve)
+    continuation = catalog._evidence_catalog("hourly-post-benchmark-2026-v1")
+    week7 = catalog._evidence_catalog("hourly-december-week7-2026-v1")
 
     assert [item["summary"]["run_id"] for item in continuation] == ["cont-a", "cont-b"]
     assert [item["summary"]["run_id"] for item in week7] == ["week7"]
@@ -94,6 +94,6 @@ def test_published_catalog_filters_suites_and_stages_only_selected_outputs(tmp_p
     assert benchmark.defaults({str(item["path"]): item for item in week7}, "validation")["selected"] == [
         str(week7[0]["path"])]
 
-    development.prepare_evidence_run(continuation[0]["path"])
+    catalog.prepare_evidence_run(continuation[0]["path"])
     assert (continuation[0]["path"] / "run.json").is_symlink()
     assert (continuation[0]["path"] / "predictions.parquet").is_symlink()

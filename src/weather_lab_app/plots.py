@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from weather_lab.forecast import qcol
+from weather_lab.contracts import qcol
 from weather_lab_app.labels import OBS_COLOR, model_name, model_style, unit, variable_name
 from weather_lab_app.results import station_label
 

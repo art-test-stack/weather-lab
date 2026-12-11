@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from weather_lab.common import ROOT, STATION_NAMES, read_json
-from weather_lab.forecast import QUANTILE_LEVELS, qcol
+from weather_lab.contracts import QUANTILE_LEVELS, qcol
 
 from weather_lab_app.labels import EXPERIMENT_ORDER, EXPERIMENTS, model_name
 
@@ -48,13 +48,13 @@ class Run:
 
     def point_predictions(self, model: str, variable: str) -> pd.DataFrame:
         """Projected saved points: cache only the selected system/variable, without quantiles."""
-        from weather_lab.saved_results import POINT_COLUMNS
+        from weather_lab.evaluation.saved_results import POINT_COLUMNS
 
         return _parquet(self.path / "predictions.parquet", POINT_COLUMNS,
                         (("model", "==", model), ("variable", "==", variable)))
 
     def issued_reference(self, case_id: str, variable: str) -> pd.DataFrame:
-        from weather_lab.saved_results import POINT_COLUMNS
+        from weather_lab.evaluation.saved_results import POINT_COLUMNS
 
         return _parquet(self.path / "predictions.parquet", (*POINT_COLUMNS, "arome_run", "arome_available_at"),
                         (("model", "==", "arome-raw"), ("variable", "==", variable), ("case_id", "==", case_id)))
@@ -67,7 +67,7 @@ class Run:
 
     def observations(self) -> pd.DataFrame:
         if self.run.get("exploration"):
-            from weather_lab.forecast_data import OBSERVATIONS
+            from weather_lab.data.exploration import OBSERVATIONS
 
             return _parquet(self.path / OBSERVATIONS)
         return _parquet(self.path / "observation_windows.parquet")
@@ -79,7 +79,7 @@ class Run:
 
     def case(self, case_id: str) -> pd.Series:
         if self.run.get("exploration"):
-            from weather_lab.forecast_data import make_case
+            from weather_lab.data.exploration import make_case
 
             parts = str(case_id).split("/")
             if len(parts) != 3 or parts[0] != self.suite:
@@ -130,7 +130,7 @@ class Run:
         if not cfg.exists():
             return None
         from weather_lab.common import load_config
-        from weather_lab.data import aux_path
+        from weather_lab.data.synop import aux_path
 
         p = aux_path(load_config(cfg))
         return p if p.exists() else None
@@ -199,13 +199,13 @@ def load_run(path: Path) -> Run:
     return Run(run["suite"], path, source, run, read_json(path / "manifest.json"), tables)
 
 
-from weather_lab.saved_catalog import saved_configurations
+from weather_lab.evaluation.catalog import saved_configurations
 
 
 def evidence_anchor(suite: str) -> Run | None:
     """Build the small Benchmark page context without loading saved predictions."""
-    from weather_lab.bootstrap import load_bootstrap_config
-    from weather_lab.development import EVIDENCE_RELEASE, _bucket_file, _evidence_catalog
+    from weather_lab.storage.locations import load_bootstrap_config
+    from weather_lab.evaluation.catalog import EVIDENCE_RELEASE, _bucket_file, _evidence_catalog
 
     records = _evidence_catalog(suite)
     if not records:
@@ -250,7 +250,7 @@ def _matrix_files(directory: Path):
 
 def saved_matrix(suite: str, catalog: dict):
     """Discover local comparisons and their explicitly published bucket counterpart."""
-    from weather_lab.development import location
+    from weather_lab.evaluation.catalog import location
 
     directories = {Path(p).parents[1] / "comparisons" for p in catalog}
     directories.update(p.parent for p in (location().parent / "benchmark-matrices").glob("*/provenance.json"))
@@ -279,7 +279,7 @@ def saved_matrix(suite: str, catalog: dict):
 @lru_cache(maxsize=8)
 def verified_run(path: Path) -> Run:
     """Verify immutable saved payloads once per cached run, reusing the regular UI loader."""
-    from weather_lab.development import prepare_evidence_run, verify_run
+    from weather_lab.evaluation.catalog import prepare_evidence_run, verify_run
 
     prepare_evidence_run(path)
     verify_run(path)
@@ -297,8 +297,8 @@ def available_runs(prefer_local: bool = True) -> dict[str, Run]:
 
 def hourly_exploration() -> Run | None:
     """Verified local hourly data, with no saved predictions or benchmark case manifest."""
-    from weather_lab.forecast_data import OBSERVATIONS, SUITE, make_case
-    from weather_lab.rag_archive import issued_forecasts
+    from weather_lab.data.exploration import OBSERVATIONS, SUITE, make_case
+    from weather_lab.data.archive import issued_forecasts
 
     path = ROOT / "data/processed"
     meta_path = (path / OBSERVATIONS).with_suffix(".meta.json")
@@ -377,7 +377,7 @@ def headline(run: Run, variable: str, split: str | None = None, models: list[str
 def headline_to(run: Run, variable: str, models: list[str], horizon_h: int, split: str | None = None) -> pd.DataFrame:
     """`headline` recomputed from saved predictions on leads <= horizon_h, on the scorer's common valid set
     over every saved system of the run (so at the full horizon it equals the saved tables)."""
-    from weather_lab.horizon import scored_rows
+    from weather_lab.evaluation.horizon import scored_rows
 
     split = split or run.splits[-1]
     preds = run.predictions()

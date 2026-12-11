@@ -3,7 +3,9 @@ from importlib.machinery import ModuleSpec
 
 import pytest
 
-from weather_lab import common, evaluate, local_benchmark as matrix
+from weather_lab import common
+from weather_lab.evaluation import frozen as evaluate
+from weather_lab.evaluation import matrix
 from weather_lab.common import read_json, sha256_file, write_json
 from weather_lab.forecast_config import ForecastConfig
 
@@ -56,16 +58,16 @@ def test_matrix_resume_checks_versioned_source_and_runtime(tmp_path, monkeypatch
     actual = matrix.plan(matrix_recipe, "cpu")
     assert actual["code_sha256_version"] == 2
     assert actual["code_revision"] == "f" * 40
-    assert actual["code_sha256"]["src/weather_lab/saved_catalog.py"] == sha256_file(
-        common.ROOT / "src/weather_lab/saved_catalog.py"
+    assert actual["code_sha256"]["src/weather_lab/evaluation/catalog.py"] == sha256_file(
+        common.ROOT / "src/weather_lab/evaluation/catalog.py"
     )
     assert all(path.startswith("src/") for path in actual["code_sha256"])
-    assert "src/weather_lab/rag_evaluate.py" not in actual["code_sha256"]
+    assert "src/weather_lab/rag/evaluate.py" not in actual["code_sha256"]
     assert actual["runtime"]["timestral"] == "test-commit"
 
     frozen = tmp_path / "matrix_plan.json"
     monkeypatch.setattr(matrix, "completed", lambda *_: pytest.fail("Reached execution with a mismatched plan"))
-    for key, path in (("runtime", "torch_threads"), ("code_sha256", "src/weather_lab/local_benchmark.py"),
+    for key, path in (("runtime", "torch_threads"), ("code_sha256", "src/weather_lab/evaluation/matrix.py"),
                       ("checkpoints", "Timestral-28M"), ("configurations", "raw")):
         modified = deepcopy(actual)
         modified[key][path] = "changed"

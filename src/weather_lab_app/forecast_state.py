@@ -250,7 +250,7 @@ def availability(suite: str, case_id: str) -> Availability:
 
 @lru_cache(maxsize=4096)
 def _availability(suite: str, case_id: str, run_id: int) -> Availability:
-    from weather_lab.forecast import arome_coverage_steps
+    from weather_lab.data.inputs import arome_coverage_steps
 
     run = results.RUNS[suite]
     case = run.case(case_id)
@@ -465,8 +465,9 @@ def finish_forecast(*vals):
 
 def run_forecast(*vals):
     """Run forecast: validate, then reuse / saved / cached / infer. Returns ({draft, applied} | None, message)."""
-    from weather_lab import predcache
-    from weather_lab.forecast import ensure_checkpoint, exploratory_forecast
+    from weather_lab.storage import predictions as predcache
+    from weather_lab.models.timestral import ensure_checkpoint
+    from weather_lab.forecast import exploratory_forecast
 
     *dvals, applied = vals
     COUNTERS["runs"] += 1
@@ -489,7 +490,7 @@ def run_forecast(*vals):
     step = results.RUNS[d["suite"]].step_hours
     try:
         if cfg.retrieval_method != "none":
-            from weather_lab.rag_forecast import forecast
+            from weather_lab.rag.forecast import forecast
 
             case = results.RUNS[d["suite"]].case(d["case"])
             obs, kw = None, {}
@@ -510,7 +511,7 @@ def run_forecast(*vals):
     except Exception as e:  # noqa: BLE001 - e.g. ZeroGPU quota/queue errors raised from the GPU worker
         return None, f"⚠️ Run forecast failed: {type(e).__name__}: {e}.{keep}"
     new = make_applied(d, cfg, "exploratory", frame["model"].iloc[0], applied, frame, info)
-    from weather_lab.forecast import arome_comparisons
+    from weather_lab.models.baselines import arome_comparisons
 
     if cfg.retrieval_method == "none":
         comparisons = arome_comparisons(obs, case, list(cfg.targets), cfg.horizon_h,
@@ -697,12 +698,12 @@ def select_systems(a: dict, variable: str, pref_by: dict | None, band: str | Non
 def _exploratory_on_device(obs, case, cfg, kw):
     """One labelled Timestral run; on ZeroGPU this function holds a GPU for its duration."""
     from weather_lab.forecast import exploratory_forecast
-    from weather_lab.models import MODELS
+    from weather_lab.models.cache import MODELS
 
     device = zerogpu.inference_device()
     try:
         if cfg.retrieval_method != "none":
-            from weather_lab.rag_forecast import forecast
+            from weather_lab.rag.forecast import forecast
 
             return forecast(case, cfg, device=device)
         return exploratory_forecast(obs, case, list(cfg.targets), cfg.model, cfg.context_days, cfg.calendar,

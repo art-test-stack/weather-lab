@@ -13,10 +13,10 @@ import pandas as pd
 import yaml
 
 from weather_lab.common import ROOT, environment, now_utc, read_json, sha256_file, write_json
-from weather_lab.evaluate import score_run
-from weather_lab.scoring import INTERVALS, score
-from weather_lab.forecast import QUANTILE_LEVELS, qcol
-from weather_lab.suite import cases_from_manifest
+from weather_lab.evaluation.frozen import score_run
+from weather_lab.evaluation.scoring import INTERVALS, score
+from weather_lab.contracts import QUANTILE_LEVELS, qcol
+from weather_lab.evaluation.suite import cases_from_manifest
 
 PROTOCOL = ROOT / "docs/experiments/practical_improvements_v1.yaml"
 PAIR = ["case_id", "variable", "lead_h"]
