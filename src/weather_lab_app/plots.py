@@ -257,7 +257,7 @@ def metric_by_lead(table: pd.DataFrame, metric: str, variable: str, models: list
 def calendar_errors(table: pd.DataFrame, variable: str, period: str, clock: str,
                     spread: bool = False, names: dict | None = None, styles: dict | None = None) -> go.Figure:
     """Descriptive calendar MAE, retaining missing buckets as gaps."""
-    if table.empty or table.mae.isna().all():
+    if table.empty:
         return _empty("No matched observed pairs for this calendar selection")
     fig = go.Figure()
     for model, g in table.groupby("model", sort=False):
@@ -269,12 +269,17 @@ def calendar_errors(table: pd.DataFrame, variable: str, period: str, clock: str,
             line={"color": color, "dash": dash, "width": width}, legendgroup=model,
             customdata=list(zip(g.n, g.n_cases, g.spread)),
             hovertemplate="%{x}<br>MAE %{y:.3f} " + unit(variable)
-                + "<br>%{customdata[0]} observed pairs · %{customdata[1]} overlapping windows"
+                + "<br>%{customdata[0]} common observed pairs · %{customdata[1]} overlapping windows"
                 + "<br>Population SD of absolute errors %{customdata[2]:.3f}<extra>" + name + "</extra>"))
     clock_label = "target valid time" if clock == "valid_time" else "forecast origin"
     fig.update_xaxes(title=f"{'Hour of day' if period == 'hour' else 'Date'} by {clock_label} (UTC)")
     if period == "hour":
         fig.update_xaxes(tickvals=list(range(0, 24, 3)), range=[0, 23])
+    else:
+        fig.update_xaxes(range=[table.bucket.min(), table.bucket.max()])
+    if table.mae.isna().all():
+        fig.add_annotation(text="No common observed pairs for this calendar selection", showarrow=False,
+                           x=0.5, y=0.5, xref="paper", yref="paper")
     fig.update_yaxes(title=f"MAE ({unit(variable)})", rangemode="tozero")
     fig = _layout(fig, title=f"{'Hour-of-day profile' if period == 'hour' else 'Daily MAE'} · {clock_label} (UTC)",
                    height=440, legend_top=False)

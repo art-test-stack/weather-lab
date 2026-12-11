@@ -170,7 +170,7 @@ def _read_horizon(request, catalog, sources):
                 temperature["arome-raw"] = (pd.concat(temperature_reference, ignore_index=True) if temperature_reference else
                                             pd.DataFrame(columns=benchmark_sources.AROME_COLUMNS))
             leaderboard, annual_support = annual_temperature(temperature, targets, cases, d["station"], d["split"])
-        chronological, releases_table = [], []
+        releases_table = []
         windows, window_support = [], {}
         raw_rows, raw_support = matched({"arome-raw": reference}, *args)
         if d["cohort"] == "arome":
@@ -181,7 +181,6 @@ def _read_horizon(request, catalog, sources):
             if d["cohort"] == "arome":
                 model_pairs = pd.MultiIndex.from_frame(model_rows[PAIR_KEYS])
                 selected = model_rows[model_pairs.isin(raw_pairs)]
-            chronological.append(selected)
             releases_table.append((names[key], releases[key], *release_errors(selected, releases[key])))
             if d["cohort"] == "arome":
                 selected_ref = raw_rows[raw_pairs.isin(model_pairs)]
@@ -189,7 +188,6 @@ def _read_horizon(request, catalog, sources):
                                        *release_errors(selected_ref, releases[key])))
             table, window_support[key] = summarize_windows(model_rows, model_support, cases, d["station"], d["split"])
             windows.append(table.assign(model=key))
-        chronological.append(raw_rows)
         table, window_support["arome-raw"] = summarize_windows(raw_rows, raw_support, cases, d["station"], d["split"])
         windows.append(table.assign(model="arome-raw"))
         message = "Loaded saved forecasts and observations."
@@ -199,7 +197,7 @@ def _read_horizon(request, catalog, sources):
                 "missing_artifacts": missing,
                 "frames": frames, "targets": targets, "cases": cases, "reference": reference,
                 "leaderboard": leaderboard, "annual_support": annual_support,
-                "calendar_rows": pd.concat(chronological, ignore_index=True), "releases": releases,
+                "releases": releases,
                 "checkpoint_names": {key: catalog[key]["config"]["model"] for key in frames},
                 "release_table": releases_table, "availability": availability, "provenance": pd.DataFrame(provenance),
                 "window_errors": {"table": pd.concat(windows, ignore_index=True), "support": window_support,
@@ -340,7 +338,9 @@ def render_release(applied):
     note = (f"{cohort} Before means a UTC forecast origin earlier than the public release day. "
             "After includes the release day. These public dates do not establish training-data cutoffs. "
             "An empty bucket has zero pairs and no score.")
-    return note, pd.DataFrame(applied["release_table"], columns=columns).round(4)
+    table = pd.DataFrame(applied["release_table"], columns=columns)
+    # Round after promotion so JSON does not expose the binary32 approximation.
+    return note, table.astype(dict.fromkeys(columns[2:6], "float64")).round(4)
 
 
 def render_inspection(applied):
@@ -378,19 +378,18 @@ def origin_choices(cases, station):
 
 
 def render_calendar(applied):
-    d, support = applied["draft"], applied["support"]
+    d = applied["draft"]
     lead = None if d["calendar_lead"] == "all" else int(d["calendar_lead"])
-    start, end = support["candidate_origin_start"], support["candidate_origin_end"]
-    if d["calendar_clock"] == "valid_time":
-        start += pd.Timedelta(hours=lead or 1)
-        end += pd.Timedelta(hours=lead or 48)
-    tables = calendar(applied["calendar_rows"], d["calendar_clock"], lead, start, end)
+    models = list(d["selected"])
+    if d["cohort"] == "arome":
+        models.append("arome-raw")
+    tables = calendar(applied["rows"], d["calendar_clock"], lead,
+                      start="2026-01-01T00:00Z", end="2026-12-31T23:59Z", models=models)
     clock = "target valid time" if d["calendar_clock"] == "valid_time" else "forecast origin"
-    coverage = ("Model curves use observed pairs shared with AROME; the raw AROME curve shows its available pairs."
-                if d["cohort"] == "arome" else "Each curve uses its own available observed pairs.")
     note = (f"**Calendar grouped by {clock} in UTC · {'all leads 1–48 h' if lead is None else f'lead {lead} h only'}.** "
-            f"{coverage} The matched horizon table above shows the support common to every selected system. "
-            "Daily and monthly MAE give each observed pair equal weight. Missing dates appear as gaps.")
+            "All curves use the same observed pairs, matched by station, forecast origin, lead and variable. "
+            "The hover and tables show the common pair count in each bucket. Each pair has equal weight. "
+            "Buckets with zero common pairs appear as gaps.")
     daily = plots.calendar_errors(tables["day"], d["variable"], "day", d["calendar_clock"],
                                    d["calendar_spread"], applied["names"], applied["styles"])
     plots.mark_model_releases(daily, applied["releases"], applied["checkpoint_names"])
@@ -399,12 +398,19 @@ def render_calendar(applied):
     for table in tables.values():
         table["model"] = table.model.map(applied["names"])
     detail = pd.concat([table.assign(period=period) for period, table in tables.items()], ignore_index=True)
+    detail = detail.rename(columns={"n": "Common observed pairs"})
     monthly = tables["month"].rename(columns={"bucket": "Month (UTC)", "mae": "MAE", "spread": "Population SD of absolute errors",
-                                               "n": "Observed pairs", "n_cases": "Windows"})
+                                                "n": "Common observed pairs", "n_cases": "Windows"})
     return note, daily, monthly.round(4), hourly, detail
 
 
-def frozen_matrix(run, catalog):
+def matrix_routes(configs, suite, catalog):
+    keys = {record["parts"][suite][1]["summary"]["run_json_sha256"]: key
+            for key, record in catalog.items() if suite in record["parts"]}
+    return {name: keys.get(record["run_json_sha256"]) for name, record in configs.items()}
+
+
+def frozen_matrix(run, catalog, continuation, december):
     historic = {}
     for record in catalog.values():
         if run.suite in record["parts"]:
@@ -418,22 +424,57 @@ def frozen_matrix(run, catalog):
     models = [*configs, "arome-raw", "persistence"]
     split = run.splits[-1]
     table, support = matrix_overview(saved["scores"], saved["support"], run.cases(), models, split)
+    routes = matrix_routes(configs, run.suite, catalog)
+    segment_support = [support]
+    coverage = "Frozen historical matrix"
+    if continuation is not None:
+        try:
+            receipt, late_scores, late_support = benchmark_sources.continuation_matrix(continuation)
+            if (None in routes.values()
+                    or matrix_routes(receipt["configurations"], continuation.suite, catalog) != routes):
+                raise ValueError("matrix rows refer to different saved configurations")
+            late, late_audit = matrix_overview(late_scores, late_support, continuation.cases(), models, split)
+            if table.isna().any().any() or late.isna().any().any():
+                raise ValueError("a frozen matrix is missing common-support scores")
+            for variable in ("t", "pmer"):
+                mae, pairs = f"{variable}_mae", f"{variable}_pairs"
+                total = table[pairs] + late[pairs]
+                table[mae] = (table[mae] * table[pairs] + late[mae] * late[pairs]) / total
+                table[pairs] = total
+            segment_support.append(late_audit)
+            coverage = "Combined historical and continuation matrices"
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            coverage += f" · continuation summary unavailable ({exc})"
     names = {m: m.replace("/", " · ").replace("-prediction", " prediction") for m in configs}
     names.update({"arome-raw": "AROME · reference", "persistence": "Persistence · reference"})
     table["model"] = table.model.map(names)
     table = table.rename(columns={"model": "Configuration", "t_mae": "Temperature MAE (°C)",
                                   "pmer_mae": "Pressure MAE (hPa)", "t_pairs": "Temperature pairs",
                                   "pmer_pairs": "Pressure pairs"})
-    note = (f"**{len(configs)} saved configurations + AROME and persistence · frozen 2026 matrix · "
-            f"split `{split}` · all stations · leads 1–48 h.** "
-            "Fixed historical scores, calculated separately for each variable on pairs shared by all systems. "
-            "The same Benchmark below uses the selected configurations' available coverage through December.")
+    note = (f"**{len(configs)} saved configurations + AROME and persistence · split `{split}` "
+            f"· all stations · leads 1–48 h.** {coverage}. "
+            "The summary weights each frozen MAE by its common observed pair count, separately for each variable.")
     for variable, label in (("t", "Temperature"), ("pmer", "Pressure")):
-        s = support[variable]
-        note += (f"\n\n{label}: **{s['pairs']:,} pairs · {s['windows']:,} windows**; "
-                 f"origins {s['origin_start']} – {s['origin_end']} UTC.")
-    return note, table[["Configuration", "Temperature MAE (°C)", "Pressure MAE (hPa)",
-                        "Temperature pairs", "Pressure pairs"]]
+        pieces = [segment[variable] for segment in segment_support]
+        spans = "; ".join(f"{p['origin_start']:%d %b}–{p['origin_end']:%d %b} UTC" for p in pieces)
+        note += (f"\n\n{label}: **{sum(p['pairs'] for p in pieces):,} common pairs · "
+                 f"{sum(p['windows'] for p in pieces):,} windows**. Forecast origins {spans}.")
+    if december is not None:
+        week_count = sum(december.suite in record["parts"] for record in catalog.values())
+        note += (f"\n\nThe week-of-7-December replay has {week_count} saved configurations. "
+                 "Its cases are available in the comparison below and outside the all-configuration matrix support.")
+    note += "\n\nClick a configuration row to add or remove it from the plot selection, then **Run saved comparison**."
+    return {"note": note, "routes": {names[name]: key for name, key in routes.items()},
+            "table": table[["Configuration", "Temperature MAE (°C)", "Pressure MAE (hPa)",
+                            "Temperature pairs", "Pressure pairs"]]}
+
+
+def matrix_selection(matrix, d):
+    if matrix is None:
+        return gr.skip()
+    table = matrix["table"].copy()
+    table.insert(0, "Plot", table.Configuration.map(matrix["routes"]).isin(d["selected"]))
+    return table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"}, na_rep="Unavailable")
 
 
 def build(sources, tab):
@@ -449,20 +490,20 @@ def build(sources, tab):
     stations = next(iter(sources.values())).stations()
     gr.Markdown(f"{len(catalog)} saved configurations · forecast origins "
                 f"{cases.origin.min():%Y-%m-%d} through {cases.origin.max():%Y-%m-%d} UTC.")
+    d0 = defaults(catalog, "validation")
+    matrix = None
     historical = sources.get(benchmark_sources.HISTORICAL)
     if historical:
         gr.Markdown("### All saved matrix configurations · temperature and pressure")
         try:
-            note, table = frozen_matrix(historical, catalog)
-            gr.Markdown(note)
-            gr.Dataframe(table.style.format({"Temperature MAE (°C)": "{:.4f}", "Pressure MAE (hPa)": "{:.4f}"},
-                                           na_rep="Unavailable"),
-                         label="Frozen historical matrix scores", interactive=False, elem_id="matrix-overview",
-                         datatype=["str", "number", "number", "number", "number"],
-                         max_height=500, wrap=True, show_search="filter")
+            late, week = benchmark_sources.EVIDENCE_SUITES
+            matrix = frozen_matrix(historical, catalog, sources.get(late), sources.get(week))
+            gr.Markdown(matrix["note"])
         except (ValueError, KeyError, OSError) as exc:
             gr.Markdown(f"Frozen matrix unavailable: {exc}")
-    d0 = defaults(catalog, "validation")
+    matrix_table = gr.Dataframe(matrix_selection(matrix, d0) if matrix else pd.DataFrame(), interactive=False,
+        visible=matrix is not None, label="All-configuration matrix scores", elem_id="matrix-overview",
+        datatype=["bool", "str", "number", "number", "number", "number"], max_height=500, wrap=True, show_search="filter")
     d0["inspect_station"] = stations[0]["id"]
     origins = origin_choices(cases, d0["inspect_station"])
     d0["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
@@ -549,7 +590,24 @@ def build(sources, tab):
         if d["origin"] not in {v for _, v in origins}:
             d["origin"] = origins[max(0, len(origins) - 49)][1] if origins else ""
         return (gr.update(choices=choices, value=d["selected"]), gr.update(choices=origins, value=d["origin"]),
-                *feedback(d, current, busy))
+                *feedback(d, current, busy), matrix_selection(matrix, d))
+
+    def choose(evt: gr.SelectData, *values):
+        *vals, current, busy = values
+        d = draft(*vals)
+        # The stable label survives sorting and filtering on the client.
+        name = evt.row_value[1] if evt.row_value and len(evt.row_value) > 1 else None
+        key = matrix["routes"].get(name)
+        if key not in {p for _, p in matching(catalog, d)}:
+            reason = ("This reference or unavailable run cannot be selected here." if key is None else
+                      "This configuration is excluded by the current filters. Adjust them to select it.")
+            status, button_update = feedback(d, current, busy)
+            return gr.skip(), gr.skip(), reason + " " + status, button_update, gr.skip()
+        if key in d["selected"]:
+            d["selected"].remove(key)
+        else:
+            d["selected"].append(key)
+        return edit(*[d[k] for k in KEYS], current, busy)
 
     def prefetch_default():
         result, notice = read_saved({"draft": copy.deepcopy(d0), "previous": None}, catalog, sources)
@@ -574,8 +632,12 @@ def build(sources, tab):
             busy["busy"] = False
         return feedback(draft(*vals), current, busy)
 
+    edit_inputs = controls + [applied, guard]
+    edit_outputs = [selected, origin, status, button, matrix_table]
     for control in controls:
-        control.input(edit, controls + [applied, guard], [selected, origin, status, button], queue=False, show_progress="hidden")
+        control.input(edit, edit_inputs, edit_outputs, queue=False, show_progress="hidden")
+    if matrix:
+        matrix_table.select(choose, edit_inputs, edit_outputs, queue=False, show_progress="hidden")
     def chain(start, request):
         pending, changed = gr.State(None), gr.State(True)
         (start.success(worker, request, [pending, message], concurrency_limit=1, concurrency_id="saved-comparison")

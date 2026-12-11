@@ -230,7 +230,7 @@ def one_forecast(predictions, targets, cases, case_id, variable, reference=None)
     return pd.concat(frames, ignore_index=True), obs, case, errors, support
 
 
-def calendar(rows, clock="valid_time", lead=None, start=None, end=None):
+def calendar(rows, clock="valid_time", lead=None, start=None, end=None, models=None):
     """Daily/monthly/hourly pair-weighted MAE and population SD of absolute errors.
 
     Each matched (case, lead) pair has equal weight, including repeated verifying
@@ -242,7 +242,8 @@ def calendar(rows, clock="valid_time", lead=None, start=None, end=None):
         raise ValueError("Choose origin or valid_time, and one lead in 1–48 or all leads")
     if rows.variable.nunique() > 1:
         raise ValueError("Calendar errors must use one variable")
-    models = rows.model.unique()
+    if models is None:
+        models = rows.model.unique()
     selected = rows if lead is None else rows[rows.lead_h.eq(lead)]
     dates = pd.to_datetime(selected[clock], utc=True)
     start = pd.Timestamp(start) if start is not None else dates.min()
