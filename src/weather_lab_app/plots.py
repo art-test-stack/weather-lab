@@ -298,6 +298,13 @@ def mark_model_releases(fig: go.Figure, releases: dict[str, str], models: dict[s
                            text=" / ".join(sorted(names)) + f"<br>Released {day}")
 
 
+def _isolated_window_markers(values: pd.Series):
+    """Make single valid windows visible without drawing across gaps."""
+    present = values.notna()
+    isolated = present & ~present.shift(1, fill_value=False) & ~present.shift(-1, fill_value=False)
+    return isolated.to_numpy(dtype="uint8") * 4
+
+
 def forecast_windows(table: pd.DataFrame, variable: str, names: dict | None = None,
                      styles: dict | None = None) -> go.Figure:
     """One line per system: equal-location means of complete windows at each origin."""
@@ -311,8 +318,9 @@ def forecast_windows(table: pd.DataFrame, variable: str, names: dict | None = No
         name = (names or {}).get(model, model_name(model))
         group = model_rows.groupby("origin", sort=True).agg(
             mae=("mae", "mean"), locations=("station", "nunique"), pairs=("n", "sum")).reindex(origins)
-        fig.add_trace(go.Scatter(x=group.index, y=group.mae, mode="lines", name=name, legendgroup=model,
+        fig.add_trace(go.Scatter(x=group.index, y=group.mae, mode="lines+markers", name=name, legendgroup=model,
             line={"color": color, "dash": dash, "width": width}, connectgaps=False,
+            marker={"color": color, "size": _isolated_window_markers(group.mae)},
             customdata=list(zip(group.locations, group.pairs)),
             hovertemplate="Origin %{x}<br>Mean location 48-hour MAE %{y:.3f} " + unit(variable)
                 + "<br>%{customdata[0]} available locations · %{customdata[1]} hourly pairs · leads 1–48"
@@ -341,10 +349,12 @@ def correction_gains(table: pd.DataFrame, corrected: list[str], variable: str,
         group = rows.groupby("origin", sort=True).agg(gain=("gain", "mean"), locations=("station", "nunique")).reindex(origins)
         color, dash, width = (styles or {}).get(model, model_style(model))
         name = (names or {}).get(model, model_name(model))
+        markers = _isolated_window_markers(group.gain)
         for fig, magnitude in ((signed, False), (absolute, True)):
             label = "|Gain|" if magnitude else "Gain"
             fig.add_trace(go.Scatter(x=group.index, y=group.gain.abs() if magnitude else group.gain,
-                mode="lines", name=name, legendgroup=model, connectgaps=False,
+                mode="lines+markers", name=name, legendgroup=model, connectgaps=False,
+                marker={"color": color, "size": markers},
                 line={"color": color, "dash": dash, "width": width}, customdata=group.locations,
                 hovertemplate="Origin %{x}<br>" + label + " %{y:.3f} " + unit(variable)
                     + "<br>%{customdata} matched locations · 48 identical hourly pairs per location"

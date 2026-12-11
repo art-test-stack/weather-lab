@@ -4,7 +4,7 @@ import plotly.graph_objects as go
 
 from weather_lab.evaluation.saved_results import release_errors
 from weather_lab_app.labels import MODEL_RELEASE_DATES
-from weather_lab_app.plots import mark_model_releases
+from weather_lab_app.plots import correction_gains, forecast_windows, mark_model_releases
 
 
 def test_release_metrics_use_each_model_boundary_and_pair_weighted_rmse():
@@ -29,3 +29,24 @@ def test_release_markers_group_only_visible_date_series():
     fig = go.Figure(go.Scatter(x=["2026-10-14"], y=[1.], legendgroup="t0"))
     mark_model_releases(fig, dates, models)
     assert [s.x0 for s in fig.layout.shapes] == ["2026-10-13"]
+
+
+def test_window_plots_show_scores_at_isolated_origins_without_bridging_gaps():
+    cases = pd.DataFrame({
+        "case_id": ["first", "next", "isolated"],
+        "station": "07149",
+        "origin": pd.to_datetime(["2026-10-15T00:00Z", "2026-10-15T01:00Z", "2026-10-15T03:00Z"], utc=True),
+        "n": 48,
+        "complete": True,
+    })
+    table = pd.concat([cases.assign(model="arome-raw", mae=2.),
+                       cases.assign(model="corrected", mae=[1., 1., 3.])])
+    windows = forecast_windows(table, "t")
+    signed, absolute = correction_gains(table, ["corrected"], "t")
+    for fig in (windows, signed, absolute):
+        for trace in fig.data:
+            assert trace.mode == "lines+markers" and trace.connectgaps is False
+            assert np.isnan(trace.y[2])
+            assert list(trace.marker.size) == [0, 0, 0, 4]
+    assert signed.data[0].y[-1] == -1.
+    assert absolute.data[0].y[-1] == 1.
